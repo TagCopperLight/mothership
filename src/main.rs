@@ -3,6 +3,7 @@ mod home;
 mod install;
 mod package;
 mod probe;
+mod release;
 mod secrets;
 mod services;
 #[cfg(test)]

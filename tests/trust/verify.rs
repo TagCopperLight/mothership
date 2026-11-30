@@ -388,6 +388,55 @@ fn a_versions_signer_changes_only_versions_and_digests_within_their_major() {
     );
 }
 
+fn released(version: &str, sha256: char, extra: &str) -> String {
+    format!(
+        "packages = [\"base\"]\n{extra}\n[releases.psst]\nrepo = \"me/psst\"\nversion = \"{version}\"\nbinaries.psst = {{ asset = \"psst-x86_64\", sha256 = \"{}\" }}\n",
+        sha256.to_string().repeat(64)
+    )
+}
+
+#[test]
+fn a_versions_signer_moves_a_release_and_nothing_else_in_system_toml() {
+    let repo = Repo::new();
+    let (laptop, _) = repo.key("laptop");
+    let (probe, probe_file) = repo.key("probe");
+    repo.machine("laptop", &laptop, EVERYTHING);
+    repo.machine("box", &probe, "versions");
+    let system = "types/server/system.toml";
+    repo.write(system, &released("1.2.0", '1', ""));
+    let anchor = repo.commit("Signers", None);
+    repo.write(system, &released("1.3.0", '2', ""));
+    let update = repo.commit("Update", Some(&probe_file));
+    let checked = repo.check(&anchor);
+    assert!(checked.refused.is_none());
+    assert_eq!(checked.commit, update);
+
+    let refused = |text: &str| {
+        repo.git(&["reset", "-q", "--hard", &update]);
+        repo.write(system, text);
+        repo.commit("Probe", Some(&probe_file));
+        repo.check(&update).refused.unwrap().why
+    };
+    assert_eq!(
+        refused(&released("1.4.0", '3', "services = [\"evil.service\"]")),
+        format!(
+            "box/probe can't sign this change to {system}: it changes system.toml beyond release versions and hashes"
+        )
+    );
+    assert_eq!(
+        refused(&released("1.4.0", '3', "").replace("me/psst", "evil/psst")),
+        format!(
+            "box/probe can't sign this change to {system}: it changes system.toml beyond release versions and hashes"
+        )
+    );
+    assert_eq!(
+        refused(&released("2.0.0", '3', "")),
+        format!(
+            "box/probe can't sign this change to {system}: releases.psst: 2.0.0 leaves major version 1"
+        )
+    );
+}
+
 #[test]
 fn a_scoped_signer_may_change_a_path_with_non_ascii_characters() {
     let repo = Repo::new();

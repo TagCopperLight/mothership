@@ -1,6 +1,7 @@
 use crate::{
     fleet::{Fleet, Tools},
     package::Db,
+    release::apply::Change as Binary,
     sync::revert::{Etc, Machine, Revert, Unit, User},
     util::file,
     util::hash,
@@ -22,6 +23,7 @@ pub struct Record {
     packages: BTreeSet<String>,
     services: BTreeSet<String>,
     etc: BTreeMap<PathBuf, String>,
+    binaries: BTreeMap<PathBuf, String>,
     users: BTreeMap<String, UserRecord>,
 }
 
@@ -96,10 +98,27 @@ impl Record {
                         .all(|unchanged| unchanged)
             }
             Machine::Etc(Etc::Delete(path)) => self.unchanged(path)?,
+            Machine::Binary(Binary::Write(path)) => match hash::sha256_file(path)? {
+                None => !self.binaries.contains_key(path),
+                Some(actual) => self.binaries.get(path) == Some(&actual),
+            },
+            Machine::Binary(Binary::Delete(path)) => hash::sha256_file(path)?
+                .is_some_and(|actual| self.binaries.get(path) == Some(&actual)),
         })
     }
 
     pub fn reverted(&mut self, revert: &Revert) -> Result<()> {
+        if let Revert::Machine(Machine::Binary(change)) = revert {
+            match change {
+                Binary::Write(path) => {
+                    let actual =
+                        hash::sha256_file(path)?.context("the fleet's binary was just written")?;
+                    self.binaries.insert(path.clone(), actual);
+                }
+                Binary::Delete(path) => drop(self.binaries.remove(path)),
+            }
+            return Ok(());
+        }
         let Revert::Machine(Machine::Etc(change)) = revert else {
             return Ok(());
         };
@@ -136,6 +155,17 @@ impl Record {
             };
             if let Some(entry) = entry {
                 etc.insert(path, entry);
+            }
+        }
+        let mut binaries = BTreeMap::new();
+        for release in fleet.system.releases.values() {
+            for (name, binary) in &release.binaries {
+                let path = crate::release::path(name);
+                let entry = match hash::sha256_file(&path)? {
+                    Some(actual) if actual == binary.sha256 => Some(actual),
+                    _ => before.binaries.get(&path).cloned(),
+                };
+                binaries.extend(entry.map(|entry| (path, entry)));
             }
         }
         let empty = UserRecord::default();
@@ -179,6 +209,7 @@ impl Record {
             packages: fleet.packages(),
             services: fleet.system.services.iter().cloned().collect(),
             etc,
+            binaries,
             users,
         })
     }

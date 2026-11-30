@@ -7,7 +7,7 @@ Changes flow both ways between the fleet and each machine. Apply brings the flee
 1. A push reaches every online machine within a minute. A machine that was off catches up when it starts or its network comes back.
 2. Apply never undoes a change made on the machine: it leaves it and says so.
 3. A machine applies only signed commits ([TRUST](TRUST.md)), and stops when its `main` and the remote's have split.
-4. Every week, each machine reports how it differs from its type, and the owner settles each difference.
+4. Another tool, such as psst, can carry a machine's differences to the owner and bring the answers back, so review can happen away from the machine.
 5. Review changes nothing until the owner confirms all answers at once.
 6. Review puts something in the fleet only when the fleet can rebuild it.
 
@@ -17,7 +17,7 @@ Changes flow both ways between the fleet and each machine. Apply brings the flee
 flowchart LR
     git[("Fleet repo")] -- "apply" --> machine["Machine"]
     machine -- "scan" --> diffs["Differences"]
-    diffs -- "weekly notification" --> owner(["Owner"])
+    diffs -- "terminal or psst" --> owner(["Owner"])
     owner -- "review" --> choice{"Who is right?"}
     choice -- "the machine:<br/>signed commit" --> git
     choice -- "the fleet:<br/>revert" --> machine
@@ -34,7 +34,7 @@ Apply fetches the fleet, checks the new commits' signatures ([TRUST](TRUST.md)),
 
 It then brings the fleet's changes since its last apply: it installs what the fleet added, writes the files it changed, and removes what it dropped. Everything else stays as it is, so a package removed by hand stays removed, and shows under "Changed on this machine" until review settles it. The first apply brings everything. It doesn't upgrade packages: a type that wants automatic upgrades sets up its distribution's own tool for that.
 
-A file edited on the machine and changed in the fleet is left alone, since apply can't tell which version is right. Review settles it, and the notification system says so.
+A file edited on the machine and changed in the fleet is left alone, since apply can't tell which version is right. Review settles it, and the mothership service writes it to the journal, where psst's snitch reports it.
 
 ### What scan shows
 
@@ -48,6 +48,7 @@ A machine can change in many places. Scan looks at:
 
 - packages, including those from user repositories such as the AUR;
 - tools installed outside the package manager: `bun` globals, `cargo install`, `uv tool`, AppImages, binaries in `~/.local/bin`;
+- binaries in `/usr/local/bin`, from the fleet's releases or not ([RELEASES](RELEASES.md));
 - tracked files changed on the machine, `/etc` included;
 - untracked config: new folders in `~/.config`, dotfiles in `~`, settings in `~/.local/share`;
 - system and user services enabled or disabled;
@@ -70,5 +71,7 @@ Review walks through each difference and asks who is right:
 Review offers **add** only when the fleet can rebuild the item: a tool must come from a registry, a git branch, or an installer: a command the user lists that creates it. Otherwise it says why.
 
 A package no repository has, such as a driver built from its own repo, is refused too. The owner lists it by hand in the type's `built_packages`, with a comment saying where it comes from. Apply never installs it, and scan says when a machine lacks it.
+
+`mothership scan --json` prints the differences with a digest of the state they describe, and `mothership review --answers <file>` takes the answers from a file, refusing them when the machine no longer matches the digest. For example, psst's snitch runs the scan weekly, asks the owner on their phone, and runs review with the answers.
 
 Nothing changes while the owner answers. At the end, review shows the commit and the reverts and asks once, so Ctrl-C or a no leaves everything as it was. On a machine that may only sign some folders, review refuses an answer that changes a file outside them, and the owner answers it from a machine that can.

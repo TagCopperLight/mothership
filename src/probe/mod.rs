@@ -1,5 +1,6 @@
 mod plan;
 mod rebuild;
+mod releases;
 pub mod state;
 pub mod unit;
 
@@ -13,7 +14,7 @@ use crate::{
     trust::sign,
     trust::verify,
     util::file,
-    util::http::{Curl, Http, Request},
+    util::http::{self, Curl, Http, Request},
 };
 use anyhow::{Context, Result, bail};
 use plan::{Update, Watched};
@@ -102,11 +103,25 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         Some(why) => bail!("{why}"),
         None => Ok(()),
     };
+    let fleet_repo = github::repo(&setting.fleet);
+    let owner = fleet_repo
+        .as_deref()
+        .and_then(|repo| repo.split_once('/'))
+        .map(|(owner, _)| owner);
+    let watched_releases = releases::watched(&git, &tip, owner)?;
+    let keys: Vec<String> = watched
+        .iter()
+        .map(Watched::key)
+        .chain(watched_releases.iter().map(releases::Watched::key))
+        .collect();
+    plan::keep_notices(state, &keys);
     let found = plan::plan(&watched, &registry, state, now, round, &verify);
+    let released = releases::plan(&watched_releases, &http::download, state, now, round);
     for notice in state.notices.values() {
         println!("{notice}");
     }
     let mut failures = found.failures;
+    failures.extend(released.failures);
     if round == plan::Round::Everything
         && let Some(token) = credential(unit::GITHUB_TOKEN)?
     {
@@ -114,7 +129,6 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
             http: &Curl,
             token: String::from_utf8(token)?.trim().to_owned(),
         };
-        let fleet_repo = github::repo(&setting.fleet);
         let done = rebuild::ask(&github, &registry, &watched, fleet_repo.as_deref(), state);
         for asked in done.asked {
             println!("Asked to rebuild {asked}, since a base image changed");
@@ -128,8 +142,8 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
             failures.join("\n")
         )),
     };
-    if found.updates.is_empty() {
-        println!("Every image is up to date.");
+    if found.updates.is_empty() && released.updates.is_empty() {
+        println!("Every image and release is up to date.");
         return failed();
     }
     let signing = setting.credentials.join(unit::SIGNING);
@@ -140,7 +154,7 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         &dir,
         &tip,
         &anchor,
-        &found.updates,
+        (&found.updates, &released.updates),
         &setting.host,
         &key,
     )?;
@@ -221,7 +235,7 @@ fn commit(
     dir: &Path,
     base: &str,
     accepted: &str,
-    updates: &[Update],
+    (updates, released): (&[Update], &[releases::Update]),
     host: &str,
     key: &ssh_key::PrivateKey,
 ) -> Result<String> {
@@ -244,6 +258,19 @@ fn commit(
         image["version"] = toml_edit::value(update.to.version.as_str());
         image["digest"] = toml_edit::value(update.to.digest.as_str());
     }
+    for update in released {
+        let path = format!(
+            "{}/{}/{}",
+            crate::fleet::TYPES,
+            update.type_name,
+            crate::fleet::SYSTEM_TOML
+        );
+        if !texts.contains_key(&path) {
+            let text = git.blob(base, &path)?.context("the probe read it")?;
+            texts.insert(path.clone(), text.parse()?);
+        }
+        releases::write(texts.get_mut(&path).expect("just read"), update);
+    }
     let index = tempfile::TempDir::new()?;
     let indexed = Git::at(dir).with_env(
         "GIT_INDEX_FILE",
@@ -259,24 +286,35 @@ fn commit(
         ])?;
     }
     let tree = indexed.out(&["write-tree"])?;
+    let line = |what: String, from: &str, to: &str, same: &str| match from == to {
+        true => format!("{what}: {to} with {same}"),
+        false => format!("{what}: {from} to {to}"),
+    };
     let lines: Vec<String> = updates
         .iter()
-        .map(|u| match u.from.version == u.to.version {
-            true => format!(
-                "{} {}: {} with a new digest",
-                u.service, u.name, u.to.version
-            ),
-            false => format!(
-                "{} {}: {} to {}",
-                u.service, u.name, u.from.version, u.to.version
-            ),
+        .map(|u| {
+            line(
+                format!("{} {}", u.service, u.name),
+                &u.from.version,
+                &u.to.version,
+                "a new digest",
+            )
         })
+        .chain(released.iter().map(|u| {
+            line(
+                format!("{} release {}", u.type_name, u.name),
+                &u.from,
+                &u.to,
+                "new hashes",
+            )
+        }))
         .collect();
-    let message = format!(
-        "Update {}\n\n{}",
-        crate::util::style::count(lines.len(), "image"),
-        lines.join("\n")
-    );
+    let counts: Vec<String> = [(updates.len(), "image"), (released.len(), "release")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| crate::util::style::count(n, what))
+        .collect();
+    let message = format!("Update {}\n\n{}", counts.join(" and "), lines.join("\n"));
     let who = format!("{host}/probe <probe@{host}>");
     verify::signed_commit(git, &tree, base, accepted, &who, &message, key)
 }

@@ -1,12 +1,13 @@
 use crate::{
     fleet::{self, MANIFEST, Manifest, Pin},
+    release,
     util::{file, hash, http},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::{env, fs, os::unix::process::CommandExt, path::Path, process::Command};
 
 pub const BINARY: &str = "/usr/local/bin/mothership";
-const RELEASES: &str = "https://github.com/TagCopperLight/mothership/releases/download";
+const REPO: &str = "TagCopperLight/mothership";
 
 fn sha256<'a>(pin: &Pin<'a>) -> Result<&'a str> {
     let arch = env::consts::ARCH;
@@ -46,12 +47,12 @@ pub fn follow_fleet(approve: &mut dyn FnMut() -> Result<bool>) -> Result<Outcome
 }
 
 fn download(version: &str, sha256: &str) -> Result<Vec<u8>> {
-    let url = format!("{RELEASES}/v{version}/mothership-{}", env::consts::ARCH);
-    let bytes = http::download(&url)?;
-    if hash::sha256(&bytes) != sha256 {
-        bail!("{url} isn't the binary {MANIFEST} names");
-    }
-    Ok(bytes)
+    let asset = format!("mothership-{}", env::consts::ARCH);
+    release::fetch(
+        &http::download,
+        &release::url(REPO, version, &asset),
+        sha256,
+    )
 }
 
 fn running_installed() -> Result<bool> {

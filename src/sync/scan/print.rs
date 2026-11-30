@@ -10,6 +10,7 @@ impl Kind {
     pub fn area(self) -> Area {
         match self {
             Kind::Package => Area::Packages,
+            Kind::Binary => Area::Binaries,
             Kind::Tool => Area::Tools,
             Kind::File | Kind::Home | Kind::Etc => Area::Files,
             Kind::Service => Area::Services,
@@ -28,6 +29,7 @@ impl Kind {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Area {
     Packages,
+    Binaries,
     Tools,
     Files,
     Services,
@@ -45,6 +47,7 @@ impl Area {
     pub fn title(self) -> &'static str {
         match self {
             Area::Packages => "Packages",
+            Area::Binaries => "Binaries",
             Area::Tools => "Tools",
             Area::Files => "Files",
             Area::Services => "Services",

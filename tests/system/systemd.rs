@@ -71,3 +71,29 @@ fn an_instance_takes_its_templates_file() {
         Some(dir.path().join("getty@.service"))
     );
 }
+
+#[test]
+fn show_reads_each_units_programs_and_state() {
+    let text = "Id=psst-relay.service\nActiveState=active\nNRestarts=2\nExecStart={ path=/usr/local/bin/psst-relay ; argv[]=/usr/local/bin/psst-relay /etc/psst/relay.toml ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nExecStartPre={ path=/usr/bin/true ; argv[]=/usr/bin/true ; ignore_errors=no } { path=/usr/bin/env ; argv[]=/usr/bin/env ; ignore_errors=no }\nExecStartPost=\n\nId=sshd.service\nActiveState=inactive\nNRestarts=0\nExecStart=\nExecStartPre=\nExecStartPost=\n";
+    let shown = parse_show(text).unwrap();
+    assert_eq!(
+        shown,
+        [
+            Shown {
+                unit: "psst-relay.service".into(),
+                active: "active".into(),
+                restarts: 2,
+                programs: ["/usr/local/bin/psst-relay", "/usr/bin/true", "/usr/bin/env"]
+                    .map(PathBuf::from)
+                    .to_vec(),
+            },
+            Shown {
+                unit: "sshd.service".into(),
+                active: "inactive".into(),
+                restarts: 0,
+                programs: Vec::new(),
+            },
+        ]
+    );
+    assert!(shown[0].running() && !shown[1].running());
+}

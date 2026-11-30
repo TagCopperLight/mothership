@@ -19,7 +19,7 @@ impl Watched {
         self.image.mine()
     }
 
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         format!("{} {}", self.service, self.name)
     }
 }
@@ -38,8 +38,8 @@ impl Round {
         }
     }
 
-    pub fn covers(self, item: &Watched) -> bool {
-        self == Round::Everything || item.mine()
+    pub fn covers(self, mine: bool) -> bool {
+        self == Round::Everything || mine
     }
 }
 
@@ -51,8 +51,8 @@ pub struct Update {
     pub to: Pin,
 }
 
-pub struct Found {
-    pub updates: Vec<Update>,
+pub struct Found<U = Update> {
+    pub updates: Vec<U>,
     pub failures: Vec<String>,
 }
 
@@ -68,12 +68,10 @@ pub fn plan(
         updates: Vec::new(),
         failures: Vec::new(),
     };
-    let keys: Vec<String> = watched.iter().map(Watched::key).collect();
-    state.notices.retain(|key, _| keys.contains(key));
     if round == Round::Everything {
         state.public_checked = now;
     }
-    for item in watched.iter().filter(|item| round.covers(item)) {
+    for item in watched.iter().filter(|item| round.covers(item.mine())) {
         if let Err(e) = watch(item, registry, state, now, verify, &mut found) {
             found
                 .failures
@@ -93,55 +91,28 @@ fn watch(
 ) -> Result<()> {
     let image = &item.image;
     let current = Version::parse(&image.version)?;
-    let mut newer = Vec::new();
-    let mut major = None::<(u64, String)>;
-    for tag in registry.tags(&image.image)? {
-        let Ok(version) = Version::parse(&tag) else {
-            continue;
-        };
-        if !version.same_shape(&current) {
-            continue;
-        }
-        if version.major() > current.major() {
-            if major.as_ref().is_none_or(|(m, _)| version.major() > *m) {
-                major = Some((version.major(), tag.clone()));
-            }
-        } else if version.major() == current.major() && version >= current {
-            newer.push((version, tag));
-        }
-    }
-    match major {
-        Some((_, tag)) => drop(state.notices.insert(
-            item.key(),
+    let (newer, major) = candidates(&current, registry.tags(&image.image)?);
+    note_major(
+        state,
+        item.key(),
+        major.map(|tag| {
             format!(
                 "{} {tag} is out, and {} follows {}: move it by hand",
                 image.image,
                 item.service,
                 current.major()
-            ),
-        )),
-        None => drop(state.notices.remove(&item.key())),
-    }
-    newer.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("one shape compares"));
-    for (_, tag) in newer {
+            )
+        }),
+    );
+    for tag in newer {
         let digest = registry.digest(&image.image, &tag)?;
-        let key = format!("{}:{tag}", image.image);
-        let seen = state
-            .seen
-            .entry(key)
-            .and_modify(|seen| {
-                if seen.digest != digest {
-                    *seen = Seen {
-                        digest: digest.clone(),
-                        since: now,
-                    };
-                }
-            })
-            .or_insert(Seen {
-                digest: digest.clone(),
-                since: now,
-            });
-        let ripe = item.mine() || now.saturating_sub(seen.since) >= PUBLIC_WAIT;
+        let ripe = ripe(
+            state,
+            format!("{}:{tag}", image.image),
+            &digest,
+            now,
+            item.mine(),
+        );
         let to = Pin {
             version: tag,
             digest,
@@ -167,6 +138,61 @@ fn watch(
         }
     }
     Ok(())
+}
+
+pub fn candidates(current: &Version, tags: Vec<String>) -> (Vec<String>, Option<String>) {
+    let mut newer = Vec::new();
+    let mut major = None::<(u64, String)>;
+    for tag in tags {
+        let Ok(version) = Version::parse(&tag) else {
+            continue;
+        };
+        if !version.same_shape(current) {
+            continue;
+        }
+        if version.major() > current.major() {
+            if major.as_ref().is_none_or(|(m, _)| version.major() > *m) {
+                major = Some((version.major(), tag));
+            }
+        } else if version.major() == current.major() && version >= *current {
+            newer.push((version, tag));
+        }
+    }
+    newer.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("one shape compares"));
+    (
+        newer.into_iter().map(|(_, tag)| tag).collect(),
+        major.map(|(_, tag)| tag),
+    )
+}
+
+pub fn keep_notices(state: &mut State, keys: &[String]) {
+    state.notices.retain(|key, _| keys.contains(key));
+}
+
+pub fn note_major(state: &mut State, key: String, notice: Option<String>) {
+    match notice {
+        Some(notice) => drop(state.notices.insert(key, notice)),
+        None => drop(state.notices.remove(&key)),
+    }
+}
+
+pub fn ripe(state: &mut State, key: String, digest: &str, now: u64, mine: bool) -> bool {
+    let seen = state
+        .seen
+        .entry(key)
+        .and_modify(|seen| {
+            if seen.digest != digest {
+                *seen = Seen {
+                    digest: digest.to_owned(),
+                    since: now,
+                };
+            }
+        })
+        .or_insert(Seen {
+            digest: digest.to_owned(),
+            since: now,
+        });
+    mine || now.saturating_sub(seen.since) >= PUBLIC_WAIT
 }
 
 #[cfg(test)]

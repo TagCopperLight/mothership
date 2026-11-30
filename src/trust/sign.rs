@@ -3,7 +3,7 @@ use crate::{
         TYPES,
         machines::{self, MACHINES, Machines},
     },
-    secrets, services,
+    release, secrets, services,
     util::file,
 };
 use age::{secrecy::ExposeSecret, x25519};
@@ -102,7 +102,7 @@ impl Reach {
         match self {
             Reach::Everything => true,
             Reach::Folders(folders) => folders.iter().any(|folder| path.starts_with(folder)),
-            Reach::Versions => services::is_service_toml(path),
+            Reach::Versions => services::is_service_toml(path) || release::is_system_toml(path),
         }
     }
 

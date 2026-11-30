@@ -8,6 +8,7 @@ pub enum Kind {
     File,
     Home,
     Etc,
+    Binary,
     Service,
     Container,
     Data,
@@ -32,6 +33,7 @@ impl Kind {
         match self {
             Kind::Package
             | Kind::Etc
+            | Kind::Binary
             | Kind::Service
             | Kind::Container
             | Kind::Data

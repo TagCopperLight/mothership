@@ -3,6 +3,7 @@ use crate::{
     home::chezmoi,
     home::tools,
     package::{Archive, Distro},
+    release::{self, apply::Change as Binary},
     services,
     util::cmd::{self, As},
     util::file,
@@ -24,6 +25,7 @@ pub enum Machine {
     Install(String),
     Uninstall(String),
     Etc(Etc),
+    Binary(Binary),
     Unit(Unit),
     CreateUser { name: String, shell: Option<String> },
     Container(services::Action),
@@ -87,7 +89,9 @@ impl Revert {
             Revert::Machine(Machine::Etc(Etc::Restore { .. })) => {
                 "restore the package's version".into()
             }
-            Revert::Machine(Machine::Etc(Etc::Delete(_))) => "delete".into(),
+            Revert::Machine(Machine::Etc(Etc::Delete(_)) | Machine::Binary(Binary::Delete(_))) => {
+                "delete".into()
+            }
             Revert::Machine(Machine::Unit(unit)) | Revert::User(User::Unit(unit)) => {
                 unit.describe().into()
             }
@@ -107,13 +111,18 @@ impl Revert {
             Revert::Machine(Machine::Etc(Etc::Write(_))) | Revert::User(User::ApplyFile { .. }) => {
                 "write the fleet's version".into()
             }
+            Revert::Machine(Machine::Binary(Binary::Write(_))) => {
+                "download the fleet's version".into()
+            }
         }
     }
 
     pub fn writes_fleet_version(&self) -> bool {
         matches!(
             self,
-            Revert::Machine(Machine::Etc(Etc::Write(_))) | Revert::User(User::ApplyFile { .. })
+            Revert::Machine(Machine::Etc(Etc::Write(_)))
+                | Revert::Machine(Machine::Binary(Binary::Write(_)))
+                | Revert::User(User::ApplyFile { .. })
         )
     }
 }
@@ -171,11 +180,13 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
         Vec::new(),
         Vec::new(),
     );
+    let mut binaries = Vec::new();
     for change in changes.iter().copied() {
         match change {
             Machine::Install(name) => install.push(name.as_str()),
             Machine::Uninstall(name) => uninstall.push(name.as_str()),
             Machine::Etc(change) => etc.push(change),
+            Machine::Binary(change) => binaries.push(change),
             Machine::Unit(unit) => units.push(unit),
             Machine::CreateUser { name, shell } => users.push((name, shell)),
             Machine::Container(action) => containers.push(action),
@@ -205,6 +216,9 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
     }
     if !sources.is_empty() || !etc.is_empty() {
         cmd::root("systemctl", &["daemon-reload"])?;
+    }
+    if !binaries.is_empty() {
+        release::apply::run(fleet, &binaries)?;
     }
     for unit in units {
         systemctl(&[], unit)?;

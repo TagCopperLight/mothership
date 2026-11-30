@@ -16,6 +16,7 @@ pub struct System {
     pub built_packages: Vec<String>,
     pub aur_helper: Option<aur::Helper>,
     pub services: Vec<String>,
+    pub releases: BTreeMap<String, crate::release::Release>,
     pub etc_modes: BTreeMap<PathBuf, Mode>,
     pub(super) hardware: BTreeMap<String, Block>,
     pub(super) options: BTreeMap<String, Block>,

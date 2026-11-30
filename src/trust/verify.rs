@@ -1,7 +1,7 @@
 use super::sign::{self, Reach, Signer};
 use crate::{
     fleet::git::{Git, short},
-    services,
+    release, services,
     util::style,
 };
 use anyhow::{Context, Result, bail};
@@ -151,8 +151,11 @@ fn approve(git: &Git, base: &str, commit: &str) -> Result<Option<Signer>> {
                     );
                 }
             }
-            services::versions_only(&old, &new)
-                .with_context(|| format!("{} can't sign this change to {text}", signer.name))?;
+            match release::is_system_toml(path) {
+                true => release::versions_only(&old, &new),
+                false => services::versions_only(&old, &new),
+            }
+            .with_context(|| format!("{} can't sign this change to {text}", signer.name))?;
         }
     }
     Ok(Some(signer.clone()))

@@ -20,7 +20,7 @@ fleet/
 ├── shared/                files several homes link
 │   └── .secrets/          secrets several homes or types link (SECRETS)
 └── types/<type>/
-    ├── system.toml        packages, system services, options
+    ├── system.toml        packages, system services, releases, options
     ├── etc/               files for /etc, encrypted ones as .age
     ├── ignore.txt         differences scan stays quiet about, outside homes
     ├── services/<name>/   containers (SERVICES)

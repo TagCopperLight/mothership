@@ -1,7 +1,7 @@
 use crate::{
     fleet::{Fleet, checkout::Unsaved},
     package::Db,
-    services,
+    release, services,
     sync::item::{Change, Secret, Section},
     sync::record::Record,
     sync::revert::{self, Machine, Revert, User},
@@ -32,7 +32,7 @@ pub fn run() -> Result<()> {
         return Ok(());
     };
     scan::print_unsaved(&fleet, Unsaved::Uncommitted, Style::stdout())?;
-    services_settled()
+    settled(&fleet)
 }
 
 pub fn unasked(service_manager: ServiceManager) -> Result<()> {
@@ -54,10 +54,14 @@ fn follow(
     Ok(Some(fleet))
 }
 
-fn services_settled() -> Result<()> {
+fn settled(fleet: &Fleet) -> Result<()> {
     let problems = services::problems()?;
     if !problems.is_empty() {
         anyhow::bail!("these services need attention:\n{}", problems.join("\n"));
+    }
+    let problems = release::apply::problems(fleet)?;
+    if !problems.is_empty() {
+        anyhow::bail!("these releases need attention:\n{}", problems.join("\n"));
     }
     Ok(())
 }
@@ -135,6 +139,7 @@ fn round(
         return Ok(false);
     }
     Record::after(&fleet, &record, Path::new(file::ETC), &skipped)?.save()?;
+    release::apply::forget_outdated(&fleet)?;
     Ok(todo.iter().any(|item| {
         matches!(
             item.revert,

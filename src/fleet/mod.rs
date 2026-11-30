@@ -244,6 +244,8 @@ impl Repo {
         let type_dir = type_dir(&dir, device_type);
         let system_path = type_dir.join(SYSTEM_TOML);
         let mut system: System = read_toml(&system_path)?;
+        crate::release::check(&system.releases)
+            .with_context(|| format!("reading {}", system_path.display()))?;
 
         if let Some(name) = system
             .options

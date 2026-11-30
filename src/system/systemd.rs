@@ -163,6 +163,71 @@ pub fn install_values(unit: &str, unit_dirs: &[PathBuf], key: &str) -> Result<Ve
     Ok(values)
 }
 
+const EXEC: [&str; 3] = ["ExecStart", "ExecStartPre", "ExecStartPost"];
+
+#[derive(Debug, PartialEq)]
+pub struct Shown {
+    pub unit: String,
+    pub active: String,
+    pub restarts: u64,
+    pub programs: Vec<PathBuf>,
+}
+
+impl Shown {
+    pub fn running(&self) -> bool {
+        matches!(self.active.as_str(), "active" | "reloading" | "activating")
+    }
+}
+
+pub fn show(units: &[&str]) -> Result<Vec<Shown>> {
+    if units.is_empty() {
+        return Ok(Vec::new());
+    }
+    let properties = format!("--property=Id,ActiveState,NRestarts,{}", EXEC.join(","));
+    let args = [&["show", &properties, "--"][..], units].concat();
+    parse_show(&crate::util::cmd::stdout(
+        crate::util::cmd::As::Root,
+        "systemctl",
+        &args,
+    )?)
+}
+
+pub fn parse_show(text: &str) -> Result<Vec<Shown>> {
+    let mut found = Vec::new();
+    for block in text.split("\n\n").filter(|block| !block.trim().is_empty()) {
+        let mut shown = Shown {
+            unit: String::new(),
+            active: String::new(),
+            restarts: 0,
+            programs: Vec::new(),
+        };
+        for line in block.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key {
+                "Id" => shown.unit = value.to_owned(),
+                "ActiveState" => shown.active = value.to_owned(),
+                "NRestarts" => {
+                    shown.restarts = value
+                        .parse()
+                        .with_context(|| format!("NRestarts={value} isn't a count"))?
+                }
+                _ if EXEC.contains(&key) => shown.programs.extend(
+                    value
+                        .split("path=")
+                        .skip(1)
+                        .filter_map(|rest| rest.split([' ', ';']).next())
+                        .map(PathBuf::from),
+                ),
+                _ => {}
+            }
+        }
+        found.push(shown);
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 #[path = "../../tests/system/systemd.rs"]
 mod tests;

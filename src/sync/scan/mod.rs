@@ -1,4 +1,5 @@
 mod account;
+mod binaries;
 mod commits;
 mod etc;
 pub mod files;
@@ -96,6 +97,7 @@ pub fn checks(fleet: &Fleet, db: &Db, record: &Record, which: Checks) -> Result<
         let mut handles = vec![
             s.spawn(move || packages::scan(fleet, db)),
             s.spawn(move || etc::scan(fleet, db)),
+            s.spawn(move || binaries::scan(fleet, ships)),
             s.spawn(move || services::scan(fleet, ships)),
             s.spawn(move || containers(fleet, ships)),
         ];

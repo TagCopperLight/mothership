@@ -167,7 +167,7 @@ fn public_images_wait_for_the_hourly_round_and_mine_come_every_round() {
     assert_eq!(Round::at(&state, PUBLIC_EVERY + 300), Round::Mine);
     assert_eq!(Round::at(&state, 2 * PUBLIC_EVERY), Round::Everything);
     let public = &items[..1];
-    assert!(!Round::Mine.covers(&public[0]));
+    assert!(!Round::Mine.covers(public[0].mine()));
     let found = plan(
         public,
         &client,
@@ -203,14 +203,7 @@ fn a_notice_stays_between_rounds_until_its_image_goes() {
         &trusted,
     );
     assert_eq!(state.notices.len(), 1);
-    plan(
-        &[],
-        &client,
-        &mut state,
-        PUBLIC_EVERY + 600,
-        Round::Mine,
-        &trusted,
-    );
+    keep_notices(&mut state, &[]);
     assert!(state.notices.is_empty());
 }
 

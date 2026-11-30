@@ -1,10 +1,10 @@
 # Probe
 
-The fleet pins every container image to exact bytes, so nothing a machine runs changes without a fleet commit. The probe writes those commits: it watches for new versions of each image and moves the pins forward. Part of [MOTHERSHIP](../MOTHERSHIP.md), for [SERVICES](SERVICES.md).
+The fleet pins every container image and release binary to exact bytes, so nothing a machine runs changes without a fleet commit. The probe writes those commits: it watches for new versions of each image and release and moves the pins forward. Part of [MOTHERSHIP](../MOTHERSHIP.md), for [SERVICES](SERVICES.md) and [RELEASES](RELEASES.md).
 
 ## Requirements
 
-1. Each machine runs exactly the image bytes the fleet names.
+1. Each machine runs exactly the image and binary bytes the fleet names.
 2. Patches and minor versions arrive on their own. A new major waits for the owner.
 3. A public release waits 2 days before machines run it, so a broken or hijacked release gets caught first. The owner's own images arrive as soon as CI publishes them.
 4. A fix in a base image reaches the owner's images without a new release.
@@ -36,7 +36,9 @@ The probe runs on one machine, the one `mothership.toml` names, as a system serv
 1. It lists the image's tags in its registry.
 2. It picks the newest version with the pin's major and shape. A public version must be at least 2 days old.
 3. If that version is newer than the pin, or is the same version with a new digest (publishers do that to ship system fixes), it writes the new version and digest into `service.toml`.
-4. If a newer major exists, it notifies the owner and changes nothing.
+4. If a newer major exists, it writes it to the journal, where psst's snitch reports it, and changes nothing.
+
+It follows each release in a type's `system.toml` the same way, from the repo's GitHub releases: a repo of the fleet's owner is one of the owner's, any other is public. For a new version, it writes the version and each binary's hash from that release's `SHA256SUMS`.
 
 It signs its changes in one commit and pushes it. Machines then apply it like any other fleet change ([SYNC](SYNC.md)).
 
@@ -67,9 +69,9 @@ A recipe image records the fleet commit it was built from. The probe pins it onl
 
 ### What root checks
 
-The probe's key could be stolen, so its signer may change only versions and digests. A machine refuses a probe commit that changes anything else, changes a major or a shape, or goes to an older version.
+The probe's key could be stolen, so its signer may change only versions and digests, and in `system.toml` only each release's version and hashes. A machine refuses a probe commit that changes anything else, changes a major or a shape, or goes to an older version.
 
-The digest still comes from the probe, so before a machine first runs a pin the probe set, it asks the registry whether that tag gives that digest. A thief can't slip in other bytes under a real tag. For a recipe image, the machine also checks that the image names a commit on the fleet's `main` as root accepted it, with the same Dockerfile, as the probe does. A stolen probe could otherwise get the workflow to build another Dockerfile under the same version and pin that digest. A recipe image that fails this check never runs, and install doesn't offer to run it anyway. A pin the owner commits skips these checks: publishers sometimes move a tag to new bytes, and an old pin would then block every reinstall. When a tag moved during the 2-day wait, install asks the owner whether to run the pinned digest anyway.
+The digest still comes from the probe, so before a machine first runs a pin the probe set, it asks the registry whether that tag gives that digest. A thief can't slip in other bytes under a real tag. A release needs no such check: the machine downloads each binary from the release the version names, and checks it has the hash the fleet names ([RELEASES](RELEASES.md)). For a recipe image, the machine also checks that the image names a commit on the fleet's `main` as root accepted it, with the same Dockerfile, as the probe does. A stolen probe could otherwise get the workflow to build another Dockerfile under the same version and pin that digest. A recipe image that fails this check never runs, and install doesn't offer to run it anyway. A pin the owner commits skips these checks: publishers sometimes move a tag to new bytes, and an old pin would then block every reinstall. When a tag moved during the 2-day wait, install asks the owner whether to run the pinned digest anyway.
 
 ### Credentials
 

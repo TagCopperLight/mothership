@@ -14,7 +14,7 @@ RUN for group in repo local extra; do mkdir "/$group" \
  && echo 'deb [trusted=yes] copy:/repo ./' > /etc/apt/sources.list.d/fleettest.list \
  && apt-get update
 
-COPY bin/systemctl bin/loginctl bin/hostnamectl /usr/local/bin/
+COPY bin/systemctl bin/loginctl bin/hostnamectl /usr/local/sbin/
 RUN touch /var/log/systemctl.log && chmod 666 /var/log/systemctl.log
 
 FROM debian:trixie AS signed

@@ -24,7 +24,8 @@ Mothership installs a set of machines from one git repo, the fleet, and keeps ea
 - **Signer**: a key that may sign fleet commits. Machines apply only signed commits.
 - **Recovery key**: a key kept on paper that opens every secret and signs anything.
 - **Service**: containers that work together, such as an app and its database.
-- **Probe**: a job that follows new image versions and commits them to the fleet.
+- **Release**: binaries a GitHub repo publishes for one of its versions, which a type installs in `/usr/local/bin`.
+- **Probe**: a job that follows new image and release versions and commits them to the fleet.
 
 ## How it fits together
 
@@ -33,7 +34,7 @@ flowchart LR
     owner(["Owner"]) -- "review" --> a
     a -- "signed push" --> git[("Fleet repo")]
     probe["Probe"] -- "signed version bumps" --> git
-    reg[("Image registries")] --> probe
+    reg[("Image registries and releases")] --> probe
     git -- "polled every minute: fetch, check signatures, apply" --> machines
     subgraph machines["Machines"]
         a["Machine A"]
@@ -52,6 +53,7 @@ flowchart LR
 | [TRUST](features/TRUST.md)       | Signatures, SSH keys, adding and retiring machines              |
 | [SECRETS](features/SECRETS.md)   | Encrypted secrets and who opens them                            |
 | [SERVICES](features/SERVICES.md) | Containers: ports, links, data, secrets, updates and rollbacks  |
+| [RELEASES](features/RELEASES.md) | Binaries from GitHub releases, pinned and checked by hash       |
 | [PROBE](features/PROBE.md)       | Where images come from and how versions follow their publishers |
 
 ## Commands

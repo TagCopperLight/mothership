@@ -5,7 +5,7 @@ mothership.toml           the recovery key, which install adds, and the mothersh
 machines/desk.toml        a machine's type, options, the folders it may sign, and its public keys
 shared/                   files and secrets several homes get, linked from each home or root's secrets
 types/workstation/
-├── system.toml           packages, services, hardware and options
+├── system.toml           packages, services, releases, hardware and options
 ├── etc/                  files copied into /etc
 ├── ignore.txt            differences scan never reports
 ├── services/app/         a service: its containers, files and secrets
@@ -22,6 +22,11 @@ A home links each shared file it wants, one link per file, and only the homes li
 packages = ["base", "linux", "git"]
 services = ["NetworkManager.service"]
 
+[releases.psst]
+repo = "TagCopperLight/psst"
+version = "1.2.0"
+binaries.psst-relay = { asset = "psst-relay-x86_64", sha256 = "…" }
+
 [hardware.intel]
 detect = { cpu = "GenuineIntel" }
 packages = ["intel-ucode"]
@@ -31,7 +36,7 @@ packages = ["sbctl"]
 etc = ["kernel/cmdline"]
 ```
 
-A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
+A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
 
 ```toml
 type = "workstation"
