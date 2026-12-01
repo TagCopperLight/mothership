@@ -22,6 +22,7 @@ use fleet::{
     sync::{self as fleet_sync, Remote},
 };
 use std::process::ExitCode;
+use sync::scan::Output;
 use util::prompt::Prompt;
 
 #[derive(Clone, Copy)]
@@ -117,7 +118,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         Command::Apply | Command::Review | Command::Commit => Some(Remote::Fetch),
         Command::Install | Command::Recovery => None,
         Command::Scan if lock.is_none() => {
-            println!(
+            eprintln!(
                 "Another mothership command is running, so this shows the fleet as last checked."
             );
             None
@@ -142,8 +143,12 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         );
     }
     match (command, rest) {
-        (Command::Scan, []) => sync::scan::run(refused),
-        (Command::Review, []) => sync::review::run(),
+        (Command::Scan, []) => sync::scan::run(refused, Output::Text),
+        (Command::Scan, [flag]) if flag == "--json" => sync::scan::run(refused, Output::Json),
+        (Command::Review, []) => sync::review::run(None),
+        (Command::Review, [flag, file]) if flag == "--answers" => {
+            sync::review::run(Some(std::path::Path::new(file)))
+        }
         (Command::Apply, []) => sync::apply::run(),
         (Command::Install, flags) => install::run(flags),
         (Command::Recovery, []) => trust::recovery::change(&mut Prompt::new()),

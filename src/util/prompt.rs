@@ -40,10 +40,12 @@ pub struct Prompt {
 enum Input {
     Keys,
     Lines(Box<dyn Iterator<Item = io::Result<String>>>, bool),
+    Yes,
 }
 
 const CTRL_C: u8 = 3;
 const CTRL_D: u8 = 4;
+const NO_TERMINAL: &str = "this needs an answer from a terminal";
 
 impl Prompt {
     pub fn new() -> Self {
@@ -53,6 +55,10 @@ impl Prompt {
             Input::Lines(Box::new(io::stdin().lock().lines()), true)
         };
         Prompt { input }
+    }
+
+    pub fn yes() -> Self {
+        Prompt { input: Input::Yes }
     }
 
     #[cfg(test)]
@@ -72,6 +78,7 @@ impl Prompt {
         print!("{question} ");
         io::stdout().flush()?;
         match &mut self.input {
+            Input::Yes => bail!(NO_TERMINAL),
             Input::Keys => loop {
                 match read_key()? {
                     Some(CTRL_C) => {
@@ -116,6 +123,10 @@ impl Prompt {
 
     pub fn confirm(&mut self, question: &str) -> Result<bool> {
         let question = format!("{question} [y/N]?");
+        if let Input::Yes = self.input {
+            println!("{question} y");
+            return Ok(true);
+        }
         if let Input::Lines(lines, echo) = &mut self.input {
             print!("{question} ");
             io::stdout().flush()?;
@@ -186,6 +197,7 @@ impl Prompt {
             print!("{question} ");
             io::stdout().flush()?;
             let answer = match &mut self.input {
+                Input::Yes => bail!(NO_TERMINAL),
                 Input::Keys if shown => read_line()?,
                 Input::Keys => {
                     let answer = with_terminal(libc::ECHO | libc::ISIG, read_line)?;

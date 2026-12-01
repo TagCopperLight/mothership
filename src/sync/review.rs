@@ -1,35 +1,49 @@
 use crate::{
-    fleet::edit::{self, Add, Applied, OwnerOnly},
+    fleet::edit::{self, Applied, OwnerOnly},
     fleet::{
         Fleet, checkout,
         stage::{self, Advance, Stage},
     },
-    sync::item::{Adding, Item, Secret, Section},
+    sync::answer::{Answer, Offer},
+    sync::item::{Adding, Item},
     sync::record::Record,
     sync::revert::{self, Etc, Machine, Revert},
-    sync::scan::{self, Columns},
+    sync::scan::{self, Columns, json},
     system::host,
     trust::sign::{self, Signer},
     util::prompt::{self, Prompt},
     util::style::{self, Paint, Style},
     util::walk,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::{collections::BTreeMap, fs, path::Path};
 
-pub fn run() -> Result<()> {
-    let mut prompt = Prompt::new();
+pub fn run(file: Option<&Path>) -> Result<()> {
+    let mut prompt = match file {
+        Some(_) => Prompt::yes(),
+        None => Prompt::new(),
+    };
     let Some(mut stage) = stage::stage(&mut prompt)? else {
         return Ok(());
     };
     let report = scan::collect(&stage.dir)?;
     let signer = stage.machine_signer()?;
     let key = sign::require_machine_key()?;
-    let answers = match ask(&report, &mut stage, signer.as_ref(), &mut prompt) {
-        Err(e) if prompt::stopped(&e) => {
-            println!("Nothing changed.");
-            return stage.finish();
+    let answered = match file {
+        Some(file) => from_file(file, &report, &mut stage, signer.as_ref(), &mut prompt),
+        None => ask(&report, &mut stage, signer.as_ref(), &mut prompt),
+    };
+    let answers = match answered {
+        Ok(answers) => answers,
+        Err(e) => {
+            stage.finish()?;
+            if prompt::stopped(&e) {
+                println!("Nothing changed.");
+                return Ok(());
+            }
+            return Err(e);
         }
-        answers => answers?,
     };
     let fleet = &report.fleet;
     let message = match answers.tally.parts() {
@@ -71,10 +85,68 @@ pub fn run() -> Result<()> {
     stage.finish()
 }
 
+#[derive(Default)]
 struct Answers<'a> {
     tally: Tally,
     reverts: Vec<(String, revert::Owned<'a>)>,
     owner_only: Vec<(String, OwnerOnly)>,
+}
+
+enum Outcome {
+    Done(&'static str),
+    Declined,
+    Unsignable(String),
+}
+
+impl<'a> Answers<'a> {
+    fn answer(
+        &mut self,
+        answer: Answer,
+        item: &'a Item,
+        fleet: &Fleet,
+        stage: &mut Stage,
+        signer: Option<&Signer>,
+        prompt: &mut Prompt,
+    ) -> Result<Outcome> {
+        let member = item.member.map(|i| &fleet.members[i]);
+        let mut then = None;
+        let mut revert = None;
+        let done = match answer {
+            Answer::Quit => unreachable!("quit ends the review before an answer"),
+            Answer::Add(add) | Answer::Secret(add) => {
+                match add.apply(fleet, member, prompt, &item.seen)? {
+                    Applied::Declined => return Ok(Outcome::Declined),
+                    Applied::Added => "added to the fleet",
+                    Applied::AddedThen(owner_only) => {
+                        then = Some(owner_only);
+                        "added to the fleet"
+                    }
+                }
+            }
+            Answer::Revert => {
+                let found = item.revert.as_ref().expect("revert is offered with one");
+                if !confirm_revert(found, prompt)? {
+                    return Ok(Outcome::Declined);
+                }
+                revert = Some(found);
+                "to revert"
+            }
+            Answer::Ignore => {
+                edit::ignore(fleet, member, &item.ignore_line())?;
+                "ignored"
+            }
+            Answer::Pass => "passed",
+        };
+        if let Some(why) = stage.keep_if_signable(signer)? {
+            return Ok(Outcome::Unsignable(why));
+        }
+        self.reverts
+            .extend(revert.map(|revert| (item.subject.clone(), (item.member, revert))));
+        self.owner_only
+            .extend(then.map(|then| (item.subject.clone(), then)));
+        self.tally.count(answer);
+        Ok(Outcome::Done(done))
+    }
 }
 
 #[derive(Default)]
@@ -115,40 +187,74 @@ impl Tally {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Answer<'a> {
-    Add(&'a Add),
-    Secret(&'a Add),
-    Revert,
-    Ignore,
-    Pass,
-    Quit,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Given {
+    digest: String,
+    answers: BTreeMap<usize, String>,
 }
 
-impl Answer<'_> {
-    const ALWAYS: [Answer<'static>; 3] = [Answer::Ignore, Answer::Pass, Answer::Quit];
-
-    fn key(self) -> char {
-        match self {
-            Answer::Add(_) => 'a',
-            Answer::Secret(_) => 's',
-            Answer::Revert => 'r',
-            Answer::Ignore => 'i',
-            Answer::Pass => 'p',
-            Answer::Quit => 'q',
+fn from_file<'a>(
+    file: &Path,
+    report: &'a scan::Report,
+    stage: &mut Stage,
+    signer: Option<&Signer>,
+    prompt: &mut Prompt,
+) -> Result<Answers<'a>> {
+    let text = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let given: Given =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", file.display()))?;
+    if json::State::of(report, stage.base())?.digest() != given.digest {
+        bail!(
+            "the machine or the fleet changed since the scan these answers follow, \
+             so nothing changed: scan again"
+        );
+    }
+    let offers: Vec<Offer> = report.shown.iter().map(Offer::of).collect();
+    let mut picked = Vec::new();
+    for (&i, name) in &given.answers {
+        let offer = offers
+            .get(i)
+            .with_context(|| format!("the scan has no item {i}"))?;
+        let offered = offer.without_terminal();
+        let Some(answer) = offered
+            .iter()
+            .map(|(answer, _)| *answer)
+            .find(|a| a.name() == name)
+        else {
+            let names: Vec<&str> = offered.iter().map(|(answer, _)| answer.name()).collect();
+            bail!(
+                "item {i}, {}, takes {}, not {name}",
+                report.shown[i].subject,
+                match names.is_empty() {
+                    true => "no answer".to_owned(),
+                    false => names.join(", "),
+                }
+            );
+        };
+        picked.push((&report.shown[i], answer));
+    }
+    let mut answers = Answers::default();
+    for (item, answer) in picked {
+        let subject = &item.subject;
+        match answers
+            .answer(answer, item, &report.fleet, stage, signer, prompt)
+            .with_context(|| format!("{subject}: {}", answer.name()))?
+        {
+            Outcome::Done(_) => {}
+            Outcome::Declined => unreachable!("answers from a file confirm every question"),
+            Outcome::Unsignable(why) => {
+                bail!(
+                    "this machine can't sign {subject}: {}, so nothing changed: {why}",
+                    answer.name()
+                )
+            }
         }
     }
-
-    fn name(self) -> &'static str {
-        match self {
-            Answer::Add(_) => "add",
-            Answer::Secret(_) => "secret",
-            Answer::Revert => "revert",
-            Answer::Ignore => "ignore",
-            Answer::Pass => "pass",
-            Answer::Quit => "quit",
-        }
-    }
+    let reviewed = report.shown.iter().filter(|item| item.reviewed()).count();
+    answers.tally.passed += reviewed - given.answers.len();
+    summary(&answers.tally, Style::stdout());
+    Ok(answers)
 }
 
 fn ask<'a>(
@@ -159,15 +265,9 @@ fn ask<'a>(
 ) -> Result<Answers<'a>> {
     let fleet = &report.fleet;
     let style = Style::stdout();
-    let mine: Vec<&Item> = report
-        .shown
-        .iter()
-        .filter(|item| item.section != Section::Fleet)
-        .collect();
+    let mine: Vec<&Item> = report.shown.iter().filter(|item| item.reviewed()).collect();
 
-    let mut tally = Tally::default();
-    let mut reverts = Vec::new();
-    let mut owner_only = Vec::new();
+    let mut answers = Answers::default();
     let mut last: Option<String> = None;
     let mut seen = 0;
     'items: for (n, item) in mine.iter().enumerate() {
@@ -178,7 +278,6 @@ fn ask<'a>(
             }
         }
         seen = n;
-        let member = item.member.map(|i| &fleet.members[i]);
         let mut header = format!("[{}/{}] {}", n + 1, mine.len(), scan::heading(fleet, item));
         if style.terminal {
             header = format!(
@@ -191,14 +290,8 @@ fn ask<'a>(
         println!("{}", scan::line(item, style, Columns::of(&[item])));
         item.preview.show(&item.seen, style.color);
 
-        let add = match &item.add {
-            Adding::Offered(add) => Some(add),
-            Adding::Refused(_) | Adding::Never => None,
-        };
-        let encrypted = add
-            .filter(|_| matches!(item.secret, Secret::No | Secret::Guessed))
-            .and_then(Add::encrypted);
-        let choices = choices(item, add, encrypted.as_ref());
+        let offer = Offer::of(item);
+        let choices = offer.choices();
         let key = |answer: Answer| style.paint(answer.key(), &[Paint::Bold, Paint::Cyan]);
         for (answer, what) in &choices {
             println!("  {}  {:10}  {what}", key(*answer), answer.name());
@@ -220,54 +313,25 @@ fn ask<'a>(
             .collect();
 
         loop {
-            let Some(answer) = prompt.ask("  ›", &keys)? else {
-                break 'items;
+            let answer = match prompt.ask("  ›", &keys)? {
+                None | Some(Answer::Quit) => break 'items,
+                Some(answer) => answer,
             };
-            let mut then = None;
-            let outcome = match answer {
-                Answer::Quit => break 'items,
-                Answer::Add(add) | Answer::Secret(add) => add
-                    .apply(fleet, member, prompt, &item.seen)
-                    .map(|applied| match applied {
-                        Applied::Declined => None,
-                        Applied::Added => Some("added to the fleet"),
-                        Applied::AddedThen(owner_only) => {
-                            then = Some(owner_only);
-                            Some("added to the fleet")
-                        }
-                    }),
-                Answer::Revert => {
-                    let revert = item.revert.as_ref().expect("revert is offered with one");
-                    confirm_revert(revert, prompt).map(|go| {
-                        go.then(|| {
-                            reverts.push((item.subject.clone(), (item.member, revert)));
-                            "to revert"
-                        })
-                    })
+            match answers.answer(answer, item, fleet, stage, signer, prompt) {
+                Ok(Outcome::Done(done)) => {
+                    last = Some(format!("{}: {done}", style::clean(&item.subject)));
+                    break;
                 }
-                Answer::Ignore => {
-                    edit::ignore(fleet, member, &item.ignore_line()).map(|()| Some("ignored"))
+                Ok(Outcome::Declined) => {}
+                Ok(Outcome::Unsignable(why)) => {
+                    println!(
+                        "  this machine can't sign that, so answer it from one that can: {why}"
+                    );
+                    keys.retain(|(key, _)| *key != answer.key());
                 }
-                Answer::Pass => Ok(Some("passed")),
-            };
-            let done = match outcome {
-                Ok(Some(done)) => done,
-                Ok(None) => continue,
                 Err(e) if prompt::stopped(&e) => return Err(e),
-                Err(e) => {
-                    println!("  failed: {}", style::clean(&format!("{e:#}")));
-                    continue;
-                }
-            };
-            if let Some(why) = stage.keep_if_signable(signer)? {
-                println!("  this machine can't sign that, so answer it from one that can: {why}");
-                keys.retain(|(key, _)| *key != answer.key());
-                continue;
+                Err(e) => println!("  failed: {}", style::clean(&format!("{e:#}"))),
             }
-            owner_only.extend(then.map(|then| (item.subject.clone(), then)));
-            tally.count(answer);
-            last = Some(format!("{}: {done}", style::clean(&item.subject)));
-            break;
         }
         seen = n + 1;
     }
@@ -278,7 +342,7 @@ fn ask<'a>(
     if mine.is_empty() {
         println!("Nothing to review.");
     } else {
-        summary(&tally, style);
+        summary(&answers.tally, style);
     }
     let unseen = mine.len() - seen;
     if unseen > 0 {
@@ -294,33 +358,7 @@ fn ask<'a>(
             style.command("apply")
         );
     }
-    Ok(Answers {
-        tally,
-        reverts,
-        owner_only,
-    })
-}
-
-fn choices<'a>(
-    item: &'a Item,
-    add: Option<&'a Add>,
-    encrypted: Option<&'a Add>,
-) -> Vec<(Answer<'a>, String)> {
-    let mut choices = Vec::new();
-    if let Some(add) = add {
-        choices.push((Answer::Add(add), add.describe()));
-    }
-    if let Some(encrypted) = encrypted {
-        let secret = (Answer::Secret(encrypted), encrypted.describe());
-        match item.secret {
-            Secret::Guessed => choices.insert(0, secret),
-            _ => choices.push(secret),
-        }
-    }
-    if let Some(revert) = &item.revert {
-        choices.push((Answer::Revert, revert.describe()));
-    }
-    choices
+    Ok(answers)
 }
 
 fn summary(tally: &Tally, style: Style) {

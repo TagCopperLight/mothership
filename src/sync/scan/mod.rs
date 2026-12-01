@@ -4,6 +4,7 @@ mod commits;
 mod etc;
 pub mod files;
 mod home;
+pub mod json;
 mod keys;
 mod packages;
 mod print;
@@ -19,7 +20,7 @@ use crate::{
     fleet::{
         Fleet, Member,
         checkout::{self, Unsaved},
-        sync::CURRENT,
+        sync::{CURRENT, exported},
     },
     home::chezmoi,
     package::{Db, Package},
@@ -32,13 +33,13 @@ use crate::{
     util::parallel::join,
     util::style::{Paint, Style},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use print::{owner, summary};
 use secret::finish;
 use std::{collections::HashSet, fs, path::Path, thread};
 
 pub fn ignored(fleet: &Fleet, item: &Item) -> bool {
-    item.section != Section::Fleet
+    item.reviewed()
         && match item.member {
             None => fleet.ignore.matches(item.kind, &item.subject),
             Some(i) => fleet.members[i].ignore.matches(item.kind, &item.subject),
@@ -234,8 +235,18 @@ impl<'a> Ships<'a> {
     }
 }
 
-pub fn run(refused: Option<Refused>) -> Result<()> {
+#[derive(Clone, Copy)]
+pub enum Output {
+    Text,
+    Json,
+}
+
+pub fn run(refused: Option<Refused>, output: Output) -> Result<()> {
     let mut report = collect(Path::new(CURRENT))?;
+    if let Output::Json = output {
+        let commit = exported()?.context("this machine has no fleet yet")?;
+        return json::State::of(&report, &commit)?.print(refused.as_ref());
+    }
     report.shown.extend(refused.map(commits::refused));
     let fleet = &report.fleet;
     let style = Style::stdout();

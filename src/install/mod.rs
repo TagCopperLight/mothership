@@ -106,7 +106,7 @@ fn here(flags: &Flags, prompt: &mut Prompt, chroot: bool) -> Result<()> {
     if first_start {
         boot::finish()?;
     }
-    scan::run(None)
+    scan::run(None, scan::Output::Text)
 }
 
 fn start_server(flags: &Flags, prompt: &mut Prompt, distro: Distro) -> Result<String> {

@@ -5,9 +5,11 @@ use crate::{
     sync::revert::Revert,
     util::style::Paint,
 };
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Change {
     Unreadable,
     Added,
@@ -15,7 +17,8 @@ pub enum Change {
     Removed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Section {
     Attention,
     Machine,
@@ -190,6 +193,14 @@ impl Item {
 }
 
 impl Item {
+    pub fn reviewed(&self) -> bool {
+        self.section != Section::Fleet
+    }
+
+    pub fn shows_secret(&self) -> bool {
+        matches!(self.secret, Secret::Guessed | Secret::Token | Secret::Fleet)
+    }
+
     pub fn ignore_line(&self) -> String {
         format!("{} {}", self.kind.name(), globset::escape(&self.subject))
     }
