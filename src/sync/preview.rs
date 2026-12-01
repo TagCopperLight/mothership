@@ -13,6 +13,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     ffi::OsStr,
     fs,
     io::{Read, Write},
@@ -26,6 +27,10 @@ const INDENT: &str = "      ";
 pub enum Preview {
     None,
     Contents(PathBuf),
+    Files {
+        dir: PathBuf,
+        rels: Vec<PathBuf>,
+    },
     Home {
         path: PathBuf,
         user: User,
@@ -60,15 +65,20 @@ pub enum Preview {
 }
 
 #[derive(Default)]
-pub struct Seen(RefCell<Option<String>>);
+pub struct Seen(RefCell<BTreeMap<PathBuf, String>>);
 
 impl Seen {
-    fn keep(&self, digest: String) {
-        *self.0.borrow_mut() = Some(digest);
+    fn keep(&self, path: &Path, digest: String) {
+        self.0.borrow_mut().insert(path.to_path_buf(), digest);
     }
 
-    pub fn check(&self, now: &str) -> Result<()> {
-        if self.0.borrow().as_deref() != Some(now) {
+    fn keep_file(&self, path: &Path) -> Result<()> {
+        self.keep(path, hash::sha256(&file::content(path)?));
+        Ok(())
+    }
+
+    pub fn check(&self, path: &Path, now: &str) -> Result<()> {
+        if self.0.borrow().get(path).map(String::as_str) != Some(now) {
             bail!("it changed since it was shown: pass, then review it again");
         }
         Ok(())
@@ -127,22 +137,28 @@ impl Preview {
         if let Some(path) = self.machine_file()
             && !fs::symlink_metadata(path)?.is_dir()
         {
-            seen.keep(hash::sha256(&file::content(path)?));
+            seen.keep_file(path)?;
         }
         Ok(match self {
             Preview::None => Vec::new(),
             Preview::Locked => vec!["locked: this machine's key can't open it".into()],
             Preview::Contents(path) => contents(path)?,
+            Preview::Files { dir, rels } => {
+                for rel in rels {
+                    seen.keep_file(&dir.join(rel))?;
+                }
+                files(dir, rels)?
+            }
             Preview::Diff { old, new } => diff(old, new)?,
             Preview::Original { path, archive } => original(path, archive)?,
             Preview::Home { path, user } => {
                 let snapshot = Snapshot::take(user, &[path])?;
-                seen.keep(snapshot.digest().to_owned());
+                seen.keep(path, snapshot.digest().to_owned());
                 contents(&snapshot.path(user, path)?)?
             }
             Preview::Chezmoi { path, root } => {
                 let snapshot = Snapshot::take(root.user(), &[path])?;
-                seen.keep(snapshot.digest().to_owned());
+                seen.keep(path, snapshot.digest().to_owned());
                 let args = ["diff", "--reverse", "--no-pager", "--color=false"].map(OsStr::new);
                 let args = [&args[..], &[path.as_os_str()]].concat();
                 let diff = String::from_utf8_lossy(&root.output(&snapshot, &args)?).into_owned();
@@ -187,12 +203,7 @@ fn contents(path: &Path) -> Result<Vec<String>> {
         return Ok(vec![format!("→ {}", target.to_string_lossy())]);
     }
     if meta.is_dir() {
-        let mut out = Vec::new();
-        for rel in walk::files(path)? {
-            out.push(format!("── {}", rel.to_string_lossy()));
-            out.extend(contents(&path.join(rel))?);
-        }
-        return Ok(out);
+        return files(path, &walk::files(path)?);
     }
     let mut head = Vec::new();
     fs::File::open(path)?
@@ -202,6 +213,15 @@ fn contents(path: &Path) -> Result<Vec<String>> {
         return Ok(vec![format!("binary file, {} bytes", meta.len())]);
     }
     Ok(lines(&String::from_utf8_lossy(&fs::read(path)?)))
+}
+
+fn files(dir: &Path, rels: &[PathBuf]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for rel in rels {
+        out.push(format!("── {}", rel.to_string_lossy()));
+        out.extend(contents(&dir.join(rel))?);
+    }
+    Ok(out)
 }
 
 fn diff(old: &Path, new: &Path) -> Result<Vec<String>> {

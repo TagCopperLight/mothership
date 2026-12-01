@@ -8,6 +8,7 @@ pub enum Answer<'a> {
     Add(&'a Add),
     Secret(&'a Add),
     Revert,
+    Open,
     Ignore,
     Pass,
     Quit,
@@ -21,6 +22,7 @@ impl Answer<'_> {
             Answer::Add(_) => 'a',
             Answer::Secret(_) => 's',
             Answer::Revert => 'r',
+            Answer::Open => 'o',
             Answer::Ignore => 'i',
             Answer::Pass => 'p',
             Answer::Quit => 'q',
@@ -32,6 +34,7 @@ impl Answer<'_> {
             Answer::Add(_) => "add",
             Answer::Secret(_) => "secret",
             Answer::Revert => "revert",
+            Answer::Open => "open",
             Answer::Ignore => "ignore",
             Answer::Pass => "pass",
             Answer::Quit => "quit",
@@ -73,8 +76,14 @@ impl<'a> Offer<'a> {
                 _ => choices.push(secret),
             }
         }
-        if let Some(revert) = &self.item.revert {
+        if let Some((_, revert)) = self.item.reverts().first() {
             choices.push((Answer::Revert, revert.describe()));
+        }
+        if let Some(folder) = &self.item.folder
+            && folder.files.len() > 1
+        {
+            let count = folder.files.len();
+            choices.push((Answer::Open, format!("ask about each of its {count} files")));
         }
         choices
     }
@@ -84,6 +93,7 @@ impl<'a> Offer<'a> {
             return Vec::new();
         }
         let mut answers = self.choices();
+        answers.retain(|(answer, _)| !matches!(answer, Answer::Open));
         answers.push((Answer::Ignore, "ignore it from now on".into()));
         answers.push((Answer::Pass, "ask again at the next review".into()));
         answers

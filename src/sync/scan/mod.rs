@@ -60,9 +60,12 @@ pub fn collect(dir: &Path) -> Result<Report> {
     })?;
     let record = Record::load()?;
     let items = checks(&fleet, &db, &record, Checks::All)?;
-    let (ignored, shown): (Vec<Item>, Vec<Item>) =
+    let (ignored, shown_items): (Vec<Item>, Vec<Item>) =
         items.into_iter().partition(|item| ignored(&fleet, item));
-    let mut shown: Vec<Item> = shown.into_iter().map(|item| finish(&fleet, item)).collect();
+    let mut shown = Vec::new();
+    for item in shown_items {
+        shown.extend(finish(&fleet, item)?);
+    }
     sort(&fleet, &mut shown);
     Ok(Report {
         fleet,

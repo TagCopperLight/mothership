@@ -86,9 +86,9 @@ fn what_was_shown_must_match_what_is_added() {
     fs::write(file.path(), "one").unwrap();
     let digest = |path: &Path| hash::sha256(&file::content(path).unwrap());
     let seen = Seen::default();
-    assert!(seen.check(&digest(file.path())).is_err());
+    assert!(seen.check(file.path(), &digest(file.path())).is_err());
     Preview::Contents(file.path().to_path_buf()).show(&seen, false);
-    seen.check(&digest(file.path())).unwrap();
+    seen.check(file.path(), &digest(file.path())).unwrap();
     fs::write(file.path(), "two").unwrap();
-    assert!(seen.check(&digest(file.path())).is_err());
+    assert!(seen.check(file.path(), &digest(file.path())).is_err());
 }

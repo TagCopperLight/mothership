@@ -18,7 +18,45 @@ use std::{
 };
 use toml_edit::value;
 
-pub fn copy(fleet: &Fleet, rel: &Path, path: &Path, storage: Storage, seen: &Seen) -> Result<()> {
+struct Copied {
+    rel: PathBuf,
+    dest: PathBuf,
+    other: PathBuf,
+    bytes: Vec<u8>,
+    link: bool,
+    mode: u32,
+}
+
+pub fn copy(
+    fleet: &Fleet,
+    from: &Path,
+    rels: &[PathBuf],
+    storage: Storage,
+    seen: &Seen,
+) -> Result<()> {
+    let list = match storage {
+        Storage::Clear => Vec::new(),
+        Storage::Encrypted if fleet.etc_open() => {
+            fleet.sealed(&[Reader::Root(fleet.type_name.clone())])?
+        }
+        Storage::Encrypted => {
+            bail!("the fleet doesn't list root's key: `mothership trust` it first")
+        }
+    };
+    let copied = rels
+        .iter()
+        .map(|rel| read(fleet, &from.join(rel), rel, storage, seen))
+        .collect::<Result<Vec<_>>>()?;
+    for mut file in copied {
+        if storage == Storage::Encrypted {
+            file.bytes = secrets::encrypt_for(&list, &file.bytes)?;
+        }
+        write(fleet, &file, storage)?;
+    }
+    Ok(())
+}
+
+fn read(fleet: &Fleet, path: &Path, rel: &Path, storage: Storage, seen: &Seen) -> Result<Copied> {
     if fleet.etc_elsewhere.contains(rel) {
         bail!(
             "etc/{} belongs to hardware or an option this machine doesn't have",
@@ -36,43 +74,42 @@ pub fn copy(fleet: &Fleet, rel: &Path, path: &Path, storage: Storage, seen: &See
             homes::target(&fleet.dir, &sealed)?.display()
         );
     }
-    let (dest, other) = match storage {
-        Storage::Clear => (clear.as_path(), sealed.as_path()),
-        Storage::Encrypted => (sealed.as_path(), clear.as_path()),
-    };
-    fs::create_dir_all(dest.parent().expect("under etc/"))?;
     let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        bail!(
-            "{} is a folder: copy the files you want one by one",
-            path.display()
-        );
+    let bytes = file::content(path)?;
+    seen.check(path, &hash::sha256(&bytes))?;
+    let link = meta.is_symlink();
+    if link && storage == Storage::Encrypted {
+        bail!("{} is a link, which holds no secret", path.display());
     }
-    let mut bytes = file::content(path)?;
-    seen.check(&hash::sha256(&bytes))?;
-    if meta.is_symlink() {
-        if storage == Storage::Encrypted {
-            bail!("{} is a link, which holds no secret", path.display());
-        }
-        file::link(dest, Path::new(OsStr::from_bytes(&bytes)))?;
+    let (dest, other) = match storage {
+        Storage::Clear => (clear, sealed),
+        Storage::Encrypted => (sealed, clear),
+    };
+    Ok(Copied {
+        rel: rel.to_path_buf(),
+        dest,
+        other,
+        bytes,
+        link,
+        mode: meta.permissions().mode() & 0o7777,
+    })
+}
+
+fn write(fleet: &Fleet, file: &Copied, storage: Storage) -> Result<()> {
+    fs::create_dir_all(file.dest.parent().expect("under etc/"))?;
+    if file.link {
+        file::link(&file.dest, Path::new(OsStr::from_bytes(&file.bytes)))?;
     } else {
-        if storage == Storage::Encrypted {
-            if !fleet.etc_open() {
-                bail!("the fleet doesn't list root's key: `mothership trust` it first");
-            }
-            let list = fleet.sealed(&[Reader::Root(fleet.type_name.clone())])?;
-            bytes = secrets::encrypt_for(&list, &bytes)?;
-        }
-        let mode = meta.permissions().mode() & 0o7777;
-        let executable = mode & 0o111 != 0;
+        let executable = file.mode & 0o111 != 0;
         file::write(
-            dest,
-            &bytes,
+            &file.dest,
+            &file.bytes,
             Mode::default_for(executable, Storage::Clear).0,
         )?;
         let default = Mode::default_for(executable, storage);
-        let system_path = fleet.etc_system_path(rel);
-        let rel = rel.to_string_lossy().into_owned();
+        let system_path = fleet.etc_system_path(&file.rel);
+        let rel = file.rel.to_string_lossy().into_owned();
+        let mode = file.mode;
         edit_toml(&system_path, |doc| {
             if Mode(mode) == default {
                 if let Some(modes) = doc.get_mut("etc_modes").and_then(|m| m.as_table_like_mut()) {
@@ -88,7 +125,7 @@ pub fn copy(fleet: &Fleet, rel: &Path, path: &Path, storage: Storage, seen: &See
             Ok(())
         })?;
     }
-    if file::remove_if_found(other)? && storage == Storage::Encrypted {
+    if file::remove_if_found(&file.other)? && storage == Storage::Encrypted {
         println!("  git history keeps the version in clear, so change it.");
     }
     Ok(())

@@ -128,7 +128,7 @@ pub fn pref(
 
 fn taken(member: &Member, path: &Path, seen: &Seen) -> Result<Snapshot> {
     let snapshot = Snapshot::take(member.user(), &[path])?;
-    seen.check(snapshot.digest())?;
+    seen.check(path, snapshot.digest())?;
     Ok(snapshot)
 }
 
