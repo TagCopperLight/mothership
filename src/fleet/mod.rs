@@ -299,6 +299,22 @@ impl Repo {
                 bail!("etc/{} is both in clear and encrypted", file.rel.display());
             }
         }
+        for (file, check) in &system.etc_checks {
+            if !all.contains(file) {
+                bail!(
+                    "[etc_checks] of {} names etc/{}, which isn't there",
+                    system_path.display(),
+                    file.display()
+                );
+            }
+            if check.is_empty() {
+                bail!(
+                    "[etc_checks] of {} gives etc/{} no command",
+                    system_path.display(),
+                    file.display()
+                );
+            }
+        }
         let mut owned = BTreeSet::new();
         for file in active
             .iter()

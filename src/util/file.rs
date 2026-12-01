@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::{
+    ffi::OsString,
     fs,
     io::{self, ErrorKind, Read, Write},
     os::unix::{
@@ -44,12 +45,24 @@ pub fn remove_if_found(path: &Path) -> Result<bool> {
 }
 
 pub fn link(path: &Path, target: &Path) -> Result<()> {
+    link_checked(path, target, |_| Ok(()))
+}
+
+pub fn link_checked(
+    path: &Path,
+    target: &Path,
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let dir = path.parent().context("no parent folder")?;
     fs::create_dir_all(dir)?;
     let name = path.file_name().context("no file name")?.to_string_lossy();
-    let temp = dir.join(format!(".{name}.mothership"));
+    let temp = dir.join(format!(".mothership.{name}"));
     remove_if_found(&temp)?;
     std::os::unix::fs::symlink(target, &temp)?;
+    if let Err(e) = check(&temp) {
+        remove_if_found(&temp)?;
+        return Err(e);
+    }
     fs::rename(&temp, path)?;
     Ok(())
 }
@@ -86,9 +99,20 @@ pub fn read_if_any(path: &Path) -> Result<Option<String>> {
 }
 
 pub fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    write_checked(path, bytes, mode, |_| Ok(()))
+}
+
+pub fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let dir = path.parent().context("no parent folder")?;
     fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    let mut suffix = OsString::from(".");
+    suffix.push(path.file_name().context("no file name")?);
+    let mut file = tempfile::Builder::new().suffix(&suffix).tempfile_in(dir)?;
     file.write_all(bytes)?;
     let temp = file.as_file();
     if let Some(old) = if_found(fs::symlink_metadata(path))?
@@ -102,6 +126,7 @@ pub fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     }
     temp.set_permissions(fs::Permissions::from_mode(mode))?;
     temp.sync_all()?;
+    check(file.path())?;
     file.persist(path)?;
     Ok(())
 }

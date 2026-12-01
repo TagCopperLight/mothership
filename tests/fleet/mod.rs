@@ -122,6 +122,21 @@ fn a_block_file_must_exist_and_belong_to_one_block() {
 }
 
 #[test]
+fn a_check_needs_its_file_and_a_command() {
+    let missing = checkout("[etc_checks]\nsudoers = [\"visudo\", \"-cf\"]\n");
+    refused(
+        &missing,
+        &[],
+        &intel(),
+        "names etc/sudoers, which isn't there",
+    );
+    let empty = checkout("[etc_checks]\n\"pam.d/sudo\" = []\n");
+    refused(&empty, &[], &intel(), "gives etc/pam.d/sudo no command");
+    let fine = checkout("[etc_checks]\n\"pam.d/sudo\" = [\"true\"]\n");
+    load(&fine, &[], &intel()).unwrap();
+}
+
+#[test]
 fn each_folder_under_users_is_a_user_of_the_type() {
     let dir = checkout(SYSTEM);
     let users = dir.path().join("types/workstation/users");

@@ -57,6 +57,33 @@ fn links_over_a_file_and_leaves_no_temporary_link() {
 }
 
 #[test]
+fn a_failed_check_keeps_the_old_file_and_leaves_no_temporary_one() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sshd_config");
+    fs::write(&path, "old").unwrap();
+    let error = write_checked(&path, b"broken", 0o644, |new| {
+        assert_eq!(fs::read(new).unwrap(), b"broken");
+        assert!(new.to_string_lossy().ends_with(".sshd_config"));
+        bail!("Bad configuration option")
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("Bad configuration option"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(names(dir.path()), ["sshd_config"]);
+
+    let link_error = link_checked(&path, Path::new("/nowhere"), |new| {
+        assert_eq!(fs::read_link(new).unwrap(), Path::new("/nowhere"));
+        bail!("dangling")
+    });
+    assert!(link_error.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(names(dir.path()), ["sshd_config"]);
+
+    write_checked(&path, b"fine", 0o644, |_| Ok(())).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "fine");
+}
+
+#[test]
 fn json_state_starts_empty_and_survives_a_save_for_root_only() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("state/applied.json");

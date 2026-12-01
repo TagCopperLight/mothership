@@ -23,6 +23,10 @@ packages = ["base", "linux", "git"]
 services = ["NetworkManager.service"]
 etc_readers = { "ssh/sshd_config.d" = ["sshd.service"] }
 
+[etc_checks]
+"sudoers.d/wheel" = ["visudo", "-cf"]
+"ssh/sshd_config" = ["sshd", "-t", "-f"]
+
 [releases.psst]
 repo = "TagCopperLight/psst"
 version = "1.2.0"
@@ -37,7 +41,7 @@ packages = ["sbctl"]
 etc = ["kernel/cmdline"]
 ```
 
-`etc_readers` names the units that read a file or folder of `/etc`: when apply or review changes it, the running ones restart. A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
+`etc_readers` names the units that read a file or folder of `/etc`: when apply or review changes it, the running ones restart. Apply runs a file's check on the new version, given as the last argument, and refuses to write it when the check fails, so a broken `sudoers` can't lock you out. A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
 
 ```toml
 type = "workstation"
