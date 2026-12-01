@@ -55,7 +55,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
             Compare::Differs => Some(
                 item(Change::Edited, "edited")
                     .with(Add::CopyEtc {
-                        rel: rel.clone(),
+                        rels: vec![rel.clone()],
                         storage: Storage::Clear,
                         layer: layer.clone(),
                     })
@@ -118,25 +118,20 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         .into_iter()
         .map(|dir| PathBuf::from(dir.trim_end_matches('/')))
         .collect();
+    let ignored = |path: &Path| fleet.ignore.matches(Kind::Etc, &path.display().to_string());
     let walk = walk::unknown(
         Path::new(file::ETC),
         &known,
         &known_dirs,
         &systemd::is_enablement,
-        &|path: &Path| fleet.ignore.matches(Kind::Etc, &path.display().to_string()),
+        &ignored,
     )?;
     for path in &walk.unknown {
-        let rel = path.strip_prefix(file::ETC)?.to_path_buf();
         items.push(
-            Item::new(Kind::Etc, Change::Added, path.display().to_string(), "new")
-                .with(Add::CopyEtc {
-                    rel,
-                    storage: Storage::Clear,
-                    layer: None,
-                })
-                .reverting(Etc::Delete(path.clone()))
-                .showing(Preview::Contents(path.clone()))
-                .guessing(path),
+            match fs::symlink_metadata(path)?.is_dir() && !ignored(path) {
+                true => new_folder(path)?,
+                false => new(path)?,
+            },
         );
     }
     items.extend(walk.unreadable.into_iter().map(|place| {
@@ -149,6 +144,55 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         .noting(place.why)
     }));
     Ok(items)
+}
+
+fn new(path: &Path) -> Result<Item> {
+    Ok(
+        Item::new(Kind::Etc, Change::Added, path.display().to_string(), "new")
+            .with(Add::CopyEtc {
+                rels: vec![path.strip_prefix(file::ETC)?.to_path_buf()],
+                storage: Storage::Clear,
+                layer: None,
+            })
+            .reverting(Etc::Delete(path.to_path_buf()))
+            .showing(Preview::Contents(path.to_path_buf()))
+            .guessing(path),
+    )
+}
+
+fn new_folder(dir: &Path) -> Result<Item> {
+    let files = walk::files(dir)?
+        .into_iter()
+        .map(|rel| {
+            let file = dir.join(rel);
+            Ok((file.clone(), new(&file)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(folder(dir, files, true)?.guessing(dir))
+}
+
+pub fn folder(dir: &Path, files: Vec<(PathBuf, Item)>, whole: bool) -> Result<Item> {
+    let rels = |base: &Path| {
+        files
+            .iter()
+            .map(|(path, _)| Ok(path.strip_prefix(base)?.to_path_buf()))
+            .collect::<Result<Vec<_>>>()
+    };
+    let item = Item::new(Kind::Etc, Change::Added, dir.display().to_string(), "new")
+        .with(Add::CopyEtc {
+            rels: rels(Path::new(file::ETC))?,
+            storage: Storage::Clear,
+            layer: None,
+        })
+        .showing(Preview::Files {
+            dir: dir.to_path_buf(),
+            rels: rels(dir)?,
+        });
+    let item = match whole {
+        true => item.reverting(Etc::Delete(dir.to_path_buf())),
+        false => item,
+    };
+    Ok(item.holding(files.into_iter().map(|(_, file)| file).collect(), whole))
 }
 
 fn fleet_side(fleet: &Fleet, rel: &Path, now: Option<&Path>) -> Preview {
@@ -202,7 +246,7 @@ fn edited(package: &Package, backup: &Backup, rel: &Path) -> Result<Option<Item>
         return Ok(None);
     }
     let item = item(Change::Edited, "edited").with(Add::CopyEtc {
-        rel: rel.to_path_buf(),
+        rels: vec![rel.to_path_buf()],
         storage: Storage::Clear,
         layer: None,
     });

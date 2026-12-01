@@ -61,3 +61,28 @@ fn problems_need_attention_and_changes_start_on_the_machine() {
     assert_eq!(section(Change::Unreadable), Section::Attention);
     assert_eq!(section(Change::Edited), Section::Machine);
 }
+
+#[test]
+fn part_of_a_folder_ignores_and_deletes_its_own_files() {
+    let file = |path: &str| {
+        Item::new(Kind::Etc, Change::Added, path, "new").reverting(revert::Etc::Delete(path.into()))
+    };
+    let folder = |whole| {
+        Item::new(Kind::Etc, Change::Added, "/etc/vpn", "new")
+            .reverting(revert::Etc::Delete("/etc/vpn".into()))
+            .holding(vec![file("/etc/vpn/a"), file("/etc/vpn/b")], whole)
+    };
+    let subjects = |item: &Item| -> Vec<String> {
+        item.reverts()
+            .iter()
+            .map(|(subject, _)| subject.to_string())
+            .collect()
+    };
+    assert_eq!(folder(true).ignore_lines(), ["etc /etc/vpn"]);
+    assert_eq!(subjects(&folder(true)), ["/etc/vpn"]);
+    assert_eq!(
+        folder(false).ignore_lines(),
+        ["etc /etc/vpn/a", "etc /etc/vpn/b"]
+    );
+    assert_eq!(subjects(&folder(false)), ["/etc/vpn/a", "/etc/vpn/b"]);
+}

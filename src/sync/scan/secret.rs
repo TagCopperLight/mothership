@@ -1,3 +1,4 @@
+use super::etc;
 use crate::{
     fleet::Fleet,
     sync::item::{Change, Guess, Item, Secret},
@@ -103,9 +104,16 @@ fn token_at(path: &Path) -> Result<Option<&'static str>> {
     Ok(token_in(&String::from_utf8_lossy(&bytes)))
 }
 
-pub fn finish(fleet: &Fleet, mut item: Item) -> Item {
+pub fn finish(fleet: &Fleet, mut item: Item) -> Result<Vec<Item>> {
+    match item.folder.take() {
+        None => Ok(vec![judged(fleet, item).0]),
+        Some(folder) => split(fleet, item, folder.files),
+    }
+}
+
+fn judged(fleet: &Fleet, mut item: Item) -> (Item, Option<&'static str>) {
     let Some(guess) = item.guess.take() else {
-        return item;
+        return (item, None);
     };
     let (path, new) = match &guess {
         Guess::New(path) => (path, true),
@@ -123,7 +131,59 @@ pub fn finish(fleet: &Fleet, mut item: Item) -> Item {
     if item.change == Change::Added && item.note.is_empty() {
         item.note = found.describe();
     }
-    judge_secret(item, &found, new)
+    let token = found.token();
+    (judge_secret(item, &found, new), token)
+}
+
+fn split(fleet: &Fleet, mut folder: Item, files: Vec<Item>) -> Result<Vec<Item>> {
+    let Some(Guess::New(dir)) = folder.guess.take() else {
+        unreachable!("a folder is always guessed as new");
+    };
+    let total = files.len();
+    let mut token = None;
+    let mut judged_files = Vec::new();
+    for file in files {
+        let Some(Guess::New(path)) = &file.guess else {
+            unreachable!("a folder's file is always guessed as new");
+        };
+        let path = path.clone();
+        let (file, found) = judged(fleet, file);
+        token = token.or(found);
+        judged_files.push((path, file));
+    }
+    let secrets = judged_files
+        .iter()
+        .filter(|(_, file)| file.secret != Secret::No)
+        .count();
+    let marked = |item: Item, count: usize, secret: bool| {
+        let files = match count == total {
+            true => style::count(total, "file"),
+            false => format!("{count} of {}", style::count(total, "file")),
+        };
+        match (token, secret) {
+            (Some(token), true) => item
+                .noting(format!("{files}, holds what looks like {token}"))
+                .secret(Secret::Token),
+            (None, true) => item.noting(files).secret(Secret::Guessed),
+            (_, false) => item.noting(files),
+        }
+    };
+    if !folder.reviewed() || secrets == 0 || secrets == total {
+        let files = judged_files.into_iter().map(|(_, file)| file).collect();
+        return Ok(vec![marked(
+            folder.holding(files, true),
+            total,
+            secrets > 0,
+        )]);
+    }
+    let (secret, clear): (Vec<_>, Vec<_>) = judged_files
+        .into_iter()
+        .partition(|(_, file)| file.secret != Secret::No);
+    let rest = total - secrets;
+    Ok(vec![
+        marked(etc::folder(&dir, secret, false)?, secrets, true),
+        marked(etc::folder(&dir, clear, false)?, rest, false),
+    ])
 }
 
 enum Found {

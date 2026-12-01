@@ -98,7 +98,7 @@ pub enum Add {
     },
     Forget(PathBuf),
     CopyEtc {
-        rel: PathBuf,
+        rels: Vec<PathBuf>,
         storage: Storage,
         layer: Option<String>,
     },
@@ -230,8 +230,8 @@ impl Add {
                 return home::update(fleet, member()?, path, *storage, prompt, seen);
             }
             Add::Forget(path) => home::forget(fleet, member()?, path)?,
-            Add::CopyEtc { rel, storage, .. } => {
-                etc::copy(fleet, rel, &Path::new(file::ETC).join(rel), *storage, seen)?
+            Add::CopyEtc { rels, storage, .. } => {
+                etc::copy(fleet, Path::new(file::ETC), rels, *storage, seen)?
             }
             Add::RemoveEtc { rel, .. } => etc::remove(fleet, rel)?,
             Add::Pref {

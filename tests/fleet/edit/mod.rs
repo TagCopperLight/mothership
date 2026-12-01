@@ -302,9 +302,14 @@ fn sets_and_drops_linger() {
     assert!(!checkout.user().contains("linger"));
 }
 
-fn shown(path: &Path) -> Seen {
+fn shown_files(dir: &Path, rels: &[PathBuf]) -> Seen {
     let seen = Seen::default();
-    Preview::Contents(path.to_path_buf()).show(&seen, false);
+    let rels = rels.to_vec();
+    Preview::Files {
+        dir: dir.to_path_buf(),
+        rels,
+    }
+    .show(&seen, false);
     seen
 }
 
@@ -351,7 +356,7 @@ fn appends_ignore_lines_the_ignore_list_then_matches() {
     );
     item.member = Some(0);
     let me = &checkout.fleet.members[0];
-    ignore(&checkout.fleet, Some(me), &item.ignore_line()).unwrap();
+    ignore(&checkout.fleet, Some(me), &item.ignore_lines()[0]).unwrap();
     let ignore = Ignore::load(&me.ignore_path(), Level::User).unwrap();
     assert!(ignore.matches(item.kind, &item.subject));
     let other = crate::sync::item::Item {
@@ -365,28 +370,13 @@ fn appends_ignore_lines_the_ignore_list_then_matches() {
 fn copies_files_and_symlinks_into_etc() {
     let checkout = Checkout::new();
     let machine = checkout.dir.path().join("machine");
-    fs::create_dir(&machine).unwrap();
-    fs::write(machine.join("locale.conf"), "LANG=en_US.UTF-8\n").unwrap();
+    fs::create_dir_all(machine.join("sub")).unwrap();
+    fs::write(machine.join("sub/locale.conf"), "LANG=en_US.UTF-8\n").unwrap();
     unix::fs::symlink("/run/resolv.conf", machine.join("resolv.conf")).unwrap();
+    let rels = ["sub/locale.conf", "resolv.conf"].map(PathBuf::from);
+    let seen = shown_files(&machine, &rels);
+    etc::copy(&checkout.fleet, &machine, &rels, Storage::Clear, &seen).unwrap();
     let etc = checkout.fleet.type_dir.join("etc");
-
-    let fleet = &checkout.fleet;
-    etc::copy(
-        fleet,
-        Path::new("sub/locale.conf"),
-        &machine.join("locale.conf"),
-        Storage::Clear,
-        &shown(&machine.join("locale.conf")),
-    )
-    .unwrap();
-    etc::copy(
-        fleet,
-        Path::new("resolv.conf"),
-        &machine.join("resolv.conf"),
-        Storage::Clear,
-        &shown(&machine.join("resolv.conf")),
-    )
-    .unwrap();
     assert_eq!(
         fs::read_to_string(etc.join("sub/locale.conf")).unwrap(),
         "LANG=en_US.UTF-8\n"
@@ -395,69 +385,53 @@ fn copies_files_and_symlinks_into_etc() {
         fs::read_link(etc.join("resolv.conf")).unwrap(),
         Path::new("/run/resolv.conf")
     );
-    assert!(
-        etc::copy(
-            fleet,
-            Path::new("machine"),
-            &machine,
-            Storage::Clear,
-            &shown(&machine)
-        )
-        .is_err()
-    );
     assert!(!checkout.system().contains("etc_modes"));
 }
 
 #[test]
 fn an_etc_copy_refuses_what_was_not_shown_or_changed_since() {
     let checkout = Checkout::new();
-    let machine = checkout.dir.path().join("hosts");
-    fs::write(&machine, "one\n").unwrap();
-    let rel = Path::new("hosts");
-    let copy = |seen: &Seen| etc::copy(&checkout.fleet, rel, &machine, Storage::Clear, seen);
+    let machine = checkout.dir.path().join("machine");
+    fs::create_dir(&machine).unwrap();
+    fs::write(machine.join("hosts"), "one\n").unwrap();
+    fs::write(machine.join("motd"), "hi\n").unwrap();
+    let rels = ["hosts", "motd"].map(PathBuf::from);
+    let copy = |seen: &Seen| etc::copy(&checkout.fleet, &machine, &rels, Storage::Clear, seen);
     let error = copy(&Seen::default()).unwrap_err();
     assert!(format!("{error:#}").contains("changed since it was shown"));
-    let seen = shown(&machine);
-    fs::write(&machine, "two\n").unwrap();
+    let seen = shown_files(&machine, &rels);
+    fs::write(machine.join("motd"), "bye\n").unwrap();
     assert!(copy(&seen).is_err());
-    assert!(!checkout.fleet.type_dir.join("etc").join(rel).exists());
-    copy(&shown(&machine)).unwrap();
-    assert_eq!(checkout.read("types/workstation/etc/hosts"), "two\n");
+    assert!(!checkout.fleet.etc_dir(&rels[0]).join(&rels[0]).exists());
+    copy(&shown_files(&machine, &rels)).unwrap();
+    assert_eq!(checkout.read("types/workstation/etc/motd"), "bye\n");
 }
 
 #[test]
 fn copying_keeps_a_mode_git_cannot_in_etc_modes() {
     let checkout = Checkout::new();
-    let machine = checkout.dir.path().join("wheel");
-    fs::write(&machine, "%wheel ALL=(ALL:ALL) ALL\n").unwrap();
-    fs::set_permissions(&machine, fs::Permissions::from_mode(0o640)).unwrap();
-    let rel = Path::new("sudoers.d/wheel");
-    etc::copy(
-        &checkout.fleet,
-        rel,
-        &machine,
-        Storage::Clear,
-        &shown(&machine),
-    )
-    .unwrap();
+    let machine = checkout.dir.path().join("machine");
+    fs::create_dir_all(machine.join("sudoers.d")).unwrap();
+    let rels = [PathBuf::from("sudoers.d/wheel")];
+    let wheel = machine.join(&rels[0]);
+    fs::write(&wheel, "%wheel ALL=(ALL:ALL) ALL\n").unwrap();
+    fs::set_permissions(&wheel, fs::Permissions::from_mode(0o640)).unwrap();
+    let copy = || {
+        let seen = shown_files(&machine, &rels);
+        etc::copy(&checkout.fleet, &machine, &rels, Storage::Clear, &seen).unwrap()
+    };
+    copy();
     assert!(
         checkout
             .system()
             .ends_with("\n[etc_modes]\n\"sudoers.d/wheel\" = \"640\"\n")
     );
-    let copied = checkout.fleet.type_dir.join("etc").join(rel);
+    let copied = checkout.fleet.etc_dir(&rels[0]).join(&rels[0]);
     let mode = fs::metadata(&copied).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o644);
 
-    fs::set_permissions(&machine, fs::Permissions::from_mode(0o644)).unwrap();
-    etc::copy(
-        &checkout.fleet,
-        rel,
-        &machine,
-        Storage::Clear,
-        &shown(&machine),
-    )
-    .unwrap();
+    fs::set_permissions(&wheel, fs::Permissions::from_mode(0o644)).unwrap();
+    copy();
     assert!(!checkout.system().contains("sudoers.d/wheel"));
 }
 
@@ -503,18 +477,12 @@ fn removing_a_blocks_file_drops_it_from_the_block() {
 #[test]
 fn copying_over_the_file_of_an_option_off_here_fails() {
     let checkout = Checkout::new();
-    let machine = checkout.dir.path().join("dual");
-    fs::write(&machine, "mine").unwrap();
-    assert!(
-        etc::copy(
-            &checkout.fleet,
-            Path::new("grub.d/dual"),
-            &machine,
-            Storage::Clear,
-            &shown(&machine)
-        )
-        .is_err()
-    );
+    let machine = checkout.dir.path().join("machine");
+    fs::create_dir_all(machine.join("grub.d")).unwrap();
+    fs::write(machine.join("grub.d/dual"), "mine").unwrap();
+    let rels = [PathBuf::from("grub.d/dual")];
+    let seen = shown_files(&machine, &rels);
+    assert!(etc::copy(&checkout.fleet, &machine, &rels, Storage::Clear, &seen).is_err());
     assert_eq!(checkout.read("types/workstation/etc/grub.d/dual"), "");
 }
 
@@ -611,16 +579,18 @@ impl Checkout {
 fn review_changes_a_layers_file_and_list_in_the_layer() {
     let checkout = Checkout::layered();
     let type_before = checkout.system();
-    let machine = checkout.dir.path().join("relay.toml");
-    fs::write(&machine, "port = 1\n").unwrap();
-    fs::set_permissions(&machine, fs::Permissions::from_mode(0o600)).unwrap();
+    let machine = checkout.dir.path().join("machine");
     let rel = Path::new("psst/relay.toml");
+    fs::create_dir_all(machine.join("psst")).unwrap();
+    fs::write(machine.join(rel), "port = 1\n").unwrap();
+    fs::set_permissions(machine.join(rel), fs::Permissions::from_mode(0o600)).unwrap();
+    let rels = [rel.to_path_buf()];
     etc::copy(
         &checkout.fleet,
-        rel,
         &machine,
+        &rels,
         Storage::Clear,
-        &shown(&machine),
+        &shown_files(&machine, &rels),
     )
     .unwrap();
     assert_eq!(
@@ -648,7 +618,7 @@ fn review_changes_a_layers_file_and_list_in_the_layer() {
 #[test]
 fn review_offers_no_secret_in_a_layer() {
     let add = |layer: Option<&str>| Add::CopyEtc {
-        rel: PathBuf::from("psst/relay.toml"),
+        rels: vec![PathBuf::from("psst/relay.toml")],
         storage: Storage::Clear,
         layer: layer.map(str::to_owned),
     };

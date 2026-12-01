@@ -7,17 +7,20 @@ use crate::{
     sync::answer::{Answer, Offer},
     sync::item::{Adding, Item},
     sync::record::Record,
-    sync::revert::{self, Etc, Machine, Revert},
+    sync::revert,
     sync::scan::{self, Columns, json},
     system::host,
     trust::sign::{self, Signer},
     util::prompt::{self, Prompt},
     util::style::{self, Paint, Style},
-    util::walk,
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs,
+    path::Path,
+};
 
 pub fn run(file: Option<&Path>) -> Result<()> {
     let mut prompt = match file {
@@ -110,10 +113,15 @@ impl<'a> Answers<'a> {
     ) -> Result<Outcome> {
         let member = item.member.map(|i| &fleet.members[i]);
         let mut then = None;
-        let mut revert = None;
+        let mut reverts = Vec::new();
         let done = match answer {
-            Answer::Quit => unreachable!("quit ends the review before an answer"),
+            Answer::Quit | Answer::Open => {
+                unreachable!("review handles quit and open before an answer")
+            }
             Answer::Add(add) | Answer::Secret(add) => {
+                if !confirm_files(item, "adds", prompt)? {
+                    return Ok(Outcome::Declined);
+                }
                 match add.apply(fleet, member, prompt, &item.seen)? {
                     Applied::Declined => return Ok(Outcome::Declined),
                     Applied::Added => "added to the fleet",
@@ -124,15 +132,16 @@ impl<'a> Answers<'a> {
                 }
             }
             Answer::Revert => {
-                let found = item.revert.as_ref().expect("revert is offered with one");
-                if !confirm_revert(found, prompt)? {
+                if !confirm_files(item, "deletes", prompt)? {
                     return Ok(Outcome::Declined);
                 }
-                revert = Some(found);
+                reverts = item.reverts();
                 "to revert"
             }
             Answer::Ignore => {
-                edit::ignore(fleet, member, &item.ignore_line())?;
+                for line in item.ignore_lines() {
+                    edit::ignore(fleet, member, &line)?;
+                }
                 "ignored"
             }
             Answer::Pass => "passed",
@@ -140,8 +149,11 @@ impl<'a> Answers<'a> {
         if let Some(why) = stage.keep_if_signable(signer)? {
             return Ok(Outcome::Unsignable(why));
         }
-        self.reverts
-            .extend(revert.map(|revert| (item.subject.clone(), (item.member, revert))));
+        self.reverts.extend(
+            reverts
+                .into_iter()
+                .map(|(subject, revert)| (subject.to_owned(), (item.member, revert))),
+        );
         self.owner_only
             .extend(then.map(|then| (item.subject.clone(), then)));
         self.tally.count(answer);
@@ -181,7 +193,7 @@ impl Tally {
             Answer::Revert => &mut self.reverted,
             Answer::Ignore => &mut self.ignored,
             Answer::Pass => &mut self.passed,
-            Answer::Quit => return,
+            Answer::Open | Answer::Quit => return,
         };
         *count += 1;
     }
@@ -265,25 +277,26 @@ fn ask<'a>(
 ) -> Result<Answers<'a>> {
     let fleet = &report.fleet;
     let style = Style::stdout();
-    let mine: Vec<&Item> = report.shown.iter().filter(|item| item.reviewed()).collect();
+    let mut queue: VecDeque<&Item> = report.shown.iter().filter(|item| item.reviewed()).collect();
+    let reviewed = queue.len();
+    let mut total = reviewed;
 
     let mut answers = Answers::default();
     let mut last: Option<String> = None;
-    let mut seen = 0;
-    'items: for (n, item) in mine.iter().enumerate() {
+    let mut n = 0;
+    'items: while let Some(item) = queue.pop_front() {
         if style.terminal {
             print!("{}", style::CLEAR);
             if let Some(last) = last.take() {
                 println!("{}\n", style.paint(last, &[Paint::Dim]));
             }
         }
-        seen = n;
-        let mut header = format!("[{}/{}] {}", n + 1, mine.len(), scan::heading(fleet, item));
+        let mut header = format!("[{}/{}] {}", n + 1, total, scan::heading(fleet, item));
         if style.terminal {
             header = format!(
                 "{}  {}",
                 style.paint(header, &[Paint::Bold]),
-                progress(n, mine.len(), style)
+                progress(n, total, style)
             );
         }
         println!("{header}");
@@ -314,7 +327,23 @@ fn ask<'a>(
 
         loop {
             let answer = match prompt.ask("  ›", &keys)? {
-                None | Some(Answer::Quit) => break 'items,
+                None | Some(Answer::Quit) => {
+                    queue.push_front(item);
+                    break 'items;
+                }
+                Some(Answer::Open) => {
+                    let files = &item
+                        .folder
+                        .as_ref()
+                        .expect("open is offered with a folder")
+                        .files;
+                    for file in files.iter().rev() {
+                        queue.push_front(file);
+                    }
+                    total += files.len() - 1;
+                    last = Some(format!("{}: opened", style::clean(&item.subject)));
+                    continue 'items;
+                }
                 Some(answer) => answer,
             };
             match answers.answer(answer, item, fleet, stage, signer, prompt) {
@@ -333,23 +362,23 @@ fn ask<'a>(
                 Err(e) => println!("  failed: {}", style::clean(&format!("{e:#}"))),
             }
         }
-        seen = n + 1;
+        n += 1;
     }
 
     if style.terminal {
         print!("{}", style::CLEAR);
     }
-    if mine.is_empty() {
+    if reviewed == 0 {
         println!("Nothing to review.");
     } else {
         summary(&answers.tally, style);
     }
-    let unseen = mine.len() - seen;
+    let unseen = queue.len();
     if unseen > 0 {
         let what = format!("{unseen} not seen yet, for next time");
         println!("{}", style.paint(what, &[Paint::Dim]));
     }
-    let from_fleet = report.shown.len() - mine.len();
+    let from_fleet = report.shown.len() - reviewed;
     if from_fleet > 0 {
         let what = format!("{from_fleet} coming from the fleet, for");
         println!(
@@ -383,15 +412,14 @@ fn progress(done: usize, total: usize, style: Style) -> String {
     )
 }
 
-fn confirm_revert(revert: &Revert, prompt: &mut Prompt) -> Result<bool> {
-    if let Revert::Machine(Machine::Etc(Etc::Delete(path))) = revert
-        && path.is_dir()
-    {
-        let count = walk::files(path)?.len();
-        let files = style::count(count, "file");
-        return prompt.confirm(&format!("  That deletes {files}. Go on"));
+fn confirm_files(item: &Item, does: &str, prompt: &mut Prompt) -> Result<bool> {
+    match &item.folder {
+        Some(folder) => {
+            let files = style::count(folder.files.len(), "file");
+            prompt.confirm(&format!("  That {does} {files}. Go on"))
+        }
+        None => Ok(true),
     }
-    Ok(true)
 }
 
 fn revert_all(fleet: &Fleet, reverts: &[(String, revert::Owned)]) -> Result<()> {

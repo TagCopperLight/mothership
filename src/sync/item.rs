@@ -65,6 +65,11 @@ pub enum Guess {
     Tracked(PathBuf),
 }
 
+pub struct Folder {
+    pub files: Vec<Item>,
+    pub whole: bool,
+}
+
 pub struct Item {
     pub kind: Kind,
     pub change: Change,
@@ -79,6 +84,7 @@ pub struct Item {
     pub preview: Preview,
     pub seen: Seen,
     pub guess: Option<Guess>,
+    pub folder: Option<Folder>,
 }
 
 impl Item {
@@ -106,6 +112,7 @@ impl Item {
             preview: Preview::None,
             seen: Seen::default(),
             guess: None,
+            folder: None,
         }
     }
 
@@ -159,6 +166,11 @@ impl Item {
         self
     }
 
+    pub fn holding(mut self, files: Vec<Item>, whole: bool) -> Self {
+        self.folder = Some(Folder { files, whole });
+        self
+    }
+
     pub fn because(mut self, why: &'static str) -> Self {
         self.add = Adding::Refused(why);
         self
@@ -201,8 +213,28 @@ impl Item {
         matches!(self.secret, Secret::Guessed | Secret::Token | Secret::Fleet)
     }
 
-    pub fn ignore_line(&self) -> String {
-        format!("{} {}", self.kind.name(), globset::escape(&self.subject))
+    pub fn ignore_lines(&self) -> Vec<String> {
+        match &self.folder {
+            Some(folder) if !folder.whole => {
+                folder.files.iter().flat_map(Item::ignore_lines).collect()
+            }
+            _ => vec![format!(
+                "{} {}",
+                self.kind.name(),
+                globset::escape(&self.subject)
+            )],
+        }
+    }
+
+    pub fn reverts(&self) -> Vec<(&str, &Revert)> {
+        match &self.folder {
+            Some(folder) if !folder.whole => folder.files.iter().flat_map(Item::reverts).collect(),
+            _ => self
+                .revert
+                .iter()
+                .map(|revert| (self.subject.as_str(), revert))
+                .collect(),
+        }
     }
 }
 
