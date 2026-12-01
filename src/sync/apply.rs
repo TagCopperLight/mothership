@@ -2,6 +2,7 @@ use crate::{
     fleet::{Fleet, checkout::Unsaved},
     package::Db,
     release, services,
+    sync::applied::Applied,
     sync::item::{Change, Secret, Section},
     sync::record::Record,
     sync::revert::{self, Machine, Revert, User},
@@ -50,11 +51,17 @@ fn follow(
     ask: &mut dyn FnMut(&str) -> Result<bool>,
     service_manager: ServiceManager,
 ) -> Result<Option<Fleet>> {
-    if let Outcome::Declined = update::follow_fleet(&mut || ask("Update"))? {
-        println!("Apply stops: the fleet's changes may need that version.");
-        return Ok(None);
+    let mut applied = Applied::default();
+    match update::follow_fleet(&mut || ask("Update"))? {
+        Outcome::Declined => {
+            println!("Apply stops: the fleet's changes may need that version.");
+            return Ok(None);
+        }
+        Outcome::Updated(version) => applied.updated(version),
+        Outcome::Current => {}
     }
-    while round(&mut || ask("Apply"), service_manager)? {}
+    while round(&mut || ask("Apply"), service_manager, &mut applied)? {}
+    applied.write();
     let fleet = Fleet::load()?;
     usage::keep_completion()?;
     trust::create_keys(&fleet)?;
@@ -76,6 +83,7 @@ fn settled(fleet: &Fleet) -> Result<()> {
 fn round(
     approve: &mut dyn FnMut() -> Result<bool>,
     service_manager: ServiceManager,
+    applied: &mut Applied,
 ) -> Result<bool> {
     let fleet = Fleet::load()?;
     let db = Db::load()?;
@@ -142,6 +150,7 @@ fn round(
         println!("Nothing to apply.");
     } else if approve()? {
         revert::run(&fleet, &reverts)?;
+        applied.add(&fleet, &reverts);
     } else {
         return Ok(false);
     }

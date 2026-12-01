@@ -8,6 +8,7 @@ use std::{env, fs, os::unix::process::CommandExt, path::Path, process::Command};
 
 pub const BINARY: &str = "/usr/local/bin/mothership";
 const REPO: &str = "TagCopperLight/mothership";
+const UPDATED: &str = "MOTHERSHIP_UPDATED";
 
 fn sha256<'a>(pin: &Pin<'a>) -> Result<&'a str> {
     let arch = env::consts::ARCH;
@@ -19,6 +20,7 @@ fn sha256<'a>(pin: &Pin<'a>) -> Result<&'a str> {
 
 pub enum Outcome {
     Current,
+    Updated(String),
     Declined,
 }
 
@@ -31,7 +33,10 @@ pub fn follow_fleet(approve: &mut dyn FnMut() -> Result<bool>) -> Result<Outcome
         hash::sha256_file(Path::new(BINARY)).with_context(|| format!("reading {BINARY}"))?;
     let wanted = sha256(&pin)?;
     if installed.as_deref() == Some(wanted) {
-        return Ok(Outcome::Current);
+        return Ok(match env::var(UPDATED) {
+            Ok(version) => Outcome::Updated(version),
+            Err(_) => Outcome::Current,
+        });
     }
     println!("The fleet runs mothership {}.", pin.version);
     if !approve()? {
@@ -40,10 +45,13 @@ pub fn follow_fleet(approve: &mut dyn FnMut() -> Result<bool>) -> Result<Outcome
     let restart = running_installed()?;
     file::write(Path::new(BINARY), &download(pin.version, wanted)?, 0o755)?;
     if restart {
-        let error = Command::new(BINARY).args(env::args_os().skip(1)).exec();
+        let error = Command::new(BINARY)
+            .args(env::args_os().skip(1))
+            .env(UPDATED, pin.version)
+            .exec();
         return Err(error).with_context(|| format!("starting {BINARY}"));
     }
-    Ok(Outcome::Current)
+    Ok(Outcome::Updated(pin.version.to_string()))
 }
 
 fn download(version: &str, sha256: &str) -> Result<Vec<u8>> {

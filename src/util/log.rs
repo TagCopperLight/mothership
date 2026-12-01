@@ -33,6 +33,12 @@ pub fn topic(level: Level, topic: &str, text: &str) {
     write(level, Some(topic), text);
 }
 
+pub fn journal(level: Level, topic: &str, text: &str) {
+    if to_journal() || Path::new(SOCKET).exists() {
+        journal_or_warn(level, Some(topic), text);
+    }
+}
+
 fn write(level: Level, topic: Option<&str>, text: &str) {
     let under_systemd = to_journal();
     if !under_systemd {
@@ -44,6 +50,10 @@ fn write(level: Level, topic: Option<&str>, text: &str) {
     if !under_systemd && (topic.is_none() || !Path::new(SOCKET).exists()) {
         return;
     }
+    journal_or_warn(level, topic, text);
+}
+
+fn journal_or_warn(level: Level, topic: Option<&str>, text: &str) {
     if let Err(e) = send(&entry(level, topic, text)) {
         eprintln!("mothership couldn't write to the journal ({e}): {text}");
     }
