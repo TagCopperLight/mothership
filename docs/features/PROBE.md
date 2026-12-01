@@ -38,7 +38,7 @@ The probe runs on one machine, the one `mothership.toml` names, as a system serv
 3. If that version is newer than the pin, or is the same version with a new digest (publishers do that to ship system fixes), it writes the new version and digest into `service.toml`.
 4. If a newer major exists, it writes it to the journal as a warning, and changes nothing.
 
-It follows each release in a type's `system.toml` the same way, from the repo's GitHub releases: a repo of the fleet's owner is one of the owner's, any other is public. For a new version, it writes the version and each binary's hash, as GitHub lists it for the release.
+It follows each release in a type's or a layer's `system.toml` the same way, from the repo's GitHub releases: a repo of the fleet's owner is one of the owner's, any other is public. For a new version, it writes the version and each binary's hash, as GitHub lists it for the release.
 
 Each line the probe writes to the journal carries its level. A new major, and each version it moves, also carry a topic in the `MOTHERSHIP_TOPIC` field, one per image or release, so a tool such as psst's snitch can follow them: the next line on a topic replaces the last.
 

@@ -199,7 +199,7 @@ fn report_updates(updates: &[Update], released: &[releases::Update], commit: &st
         .chain(
             released
                 .iter()
-                .map(|u| (releases::key(&u.type_name, &u.name), &u.from, &u.to)),
+                .map(|u| (releases::key(&u.folder, &u.name), &u.from, &u.to)),
         );
     for (key, from, to) in moves {
         log::topic(
@@ -295,12 +295,7 @@ fn commit(
         image["digest"] = toml_edit::value(update.to.digest.as_str());
     }
     for update in released {
-        let path = format!(
-            "{}/{}/{}",
-            crate::fleet::TYPES,
-            update.type_name,
-            crate::fleet::SYSTEM_TOML
-        );
+        let path = format!("{}/{}", update.folder, crate::fleet::SYSTEM_TOML);
         if !texts.contains_key(&path) {
             let text = git.blob(base, &path)?.context("the probe read it")?;
             texts.insert(path.clone(), text.parse()?);
@@ -338,7 +333,7 @@ fn commit(
         })
         .chain(released.iter().map(|u| {
             line(
-                format!("{} release {}", u.type_name, u.name),
+                format!("{} release {}", u.folder, u.name),
                 &u.from,
                 &u.to,
                 "new hashes",

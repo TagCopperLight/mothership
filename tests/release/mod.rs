@@ -68,8 +68,10 @@ fn the_probe_may_move_only_versions_and_hashes() {
 }
 
 #[test]
-fn system_toml_is_the_types_own() {
+fn system_toml_is_a_types_or_a_layers_own() {
     assert!(is_system_toml(Path::new("types/server/system.toml")));
+    assert!(is_system_toml(Path::new("layers/psst/system.toml")));
+    assert!(!is_system_toml(Path::new("layers/psst/etc/system.toml")));
     assert!(!is_system_toml(Path::new("types/server/users/system.toml")));
     assert!(!is_system_toml(Path::new("system.toml")));
 }

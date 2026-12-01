@@ -100,8 +100,12 @@ pub enum Add {
     CopyEtc {
         rel: PathBuf,
         storage: Storage,
+        layer: Option<String>,
     },
-    RemoveEtc(PathBuf),
+    RemoveEtc {
+        rel: PathBuf,
+        layer: Option<String>,
+    },
     Pref {
         user_js: PathBuf,
         key: String,
@@ -117,7 +121,11 @@ impl Add {
         match &mut add {
             Add::Track { storage, .. }
             | Add::Update { storage, .. }
-            | Add::CopyEtc { storage, .. } => {
+            | Add::CopyEtc {
+                storage,
+                layer: None,
+                ..
+            } => {
                 *storage = Storage::Encrypted;
                 Some(add)
             }
@@ -152,11 +160,15 @@ impl Add {
                     encrypted_suffix(*storage)
                 )
             }
-            Add::CopyEtc { storage, .. } => {
-                format!("copy it into the type's etc/{}", encrypted_suffix(*storage))
-            }
+            Add::CopyEtc { storage, layer, .. } => format!(
+                "copy it into {}{}",
+                etc_place(layer.as_deref()),
+                encrypted_suffix(*storage)
+            ),
             Add::Forget(_) => "remove it from chezmoi".into(),
-            Add::RemoveEtc(_) => "remove it from the type's etc/".into(),
+            Add::RemoveEtc { layer, .. } => {
+                format!("remove it from {}", etc_place(layer.as_deref()))
+            }
             Add::Pref { .. } => "write this machine's value into user.js".into(),
             Add::ListUser(_) => "list the user in the type, with an empty home".into(),
             Add::WriteWorkflow => "write mothership's version into the fleet".into(),
@@ -218,10 +230,10 @@ impl Add {
                 return home::update(fleet, member()?, path, *storage, prompt, seen);
             }
             Add::Forget(path) => home::forget(fleet, member()?, path)?,
-            Add::CopyEtc { rel, storage } => {
+            Add::CopyEtc { rel, storage, .. } => {
                 etc::copy(fleet, rel, &Path::new(file::ETC).join(rel), *storage, seen)?
             }
-            Add::RemoveEtc(rel) => etc::remove(fleet, rel)?,
+            Add::RemoveEtc { rel, .. } => etc::remove(fleet, rel)?,
             Add::Pref {
                 user_js,
                 key,
@@ -263,6 +275,13 @@ fn list_user(fleet: &Fleet, name: &str) -> Result<()> {
         file::write(&empty, b"", FILE_MODE)?;
     }
     Ok(())
+}
+
+fn etc_place(layer: Option<&str>) -> String {
+    match layer {
+        Some(layer) => format!("the {layer} layer's etc/, which every type including it gets"),
+        None => "the type's etc/".into(),
+    }
 }
 
 fn encrypted_suffix(storage: Storage) -> &'static str {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::release::Binary;
+use std::fs;
 
 fn hex(n: u8) -> String {
     format!("{n:x}").repeat(64)
@@ -7,7 +8,7 @@ fn hex(n: u8) -> String {
 
 fn watched(version: &str, mine: bool) -> Watched {
     Watched {
-        type_name: "server".into(),
+        folder: "types/server".into(),
         name: "psst".into(),
         release: Release {
             repo: "me/psst".into(),
@@ -59,7 +60,7 @@ fn the_newest_release_of_the_same_major_moves_the_pin() {
     assert_eq!(
         found.updates,
         [Update {
-            type_name: "server".into(),
+            folder: "types/server".into(),
             name: "psst".into(),
             from: "1.2.0".into(),
             to: "1.3.0".into(),
@@ -129,7 +130,7 @@ fn write_keeps_the_rest_of_system_toml() {
     write(
         &mut doc,
         &Update {
-            type_name: "server".into(),
+            folder: "types/server".into(),
             name: "psst".into(),
             from: "1.2.0".into(),
             to: "1.3.0".into(),
@@ -142,4 +143,29 @@ fn write_keeps_the_rest_of_system_toml() {
         text.replace("1.2.0", "1.3.0").replace(&hex(1), &hex(3))
     );
     release::versions_only(&text, &after).unwrap();
+}
+
+#[test]
+fn watches_the_releases_of_types_and_layers() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let release = |repo: &str| {
+        format!(
+            "[releases.{repo}]\nrepo = \"me/{repo}\"\nversion = \"1.0.0\"\nbinaries.{repo} = {{ asset = \"{repo}\", sha256 = \"{}\" }}\n",
+            hex(1)
+        )
+    };
+    for (folder, repo) in [("types/server", "tool"), ("layers/psst", "psst")] {
+        fs::create_dir_all(dir.path().join(folder)).unwrap();
+        fs::write(dir.path().join(folder).join(SYSTEM_TOML), release(repo)).unwrap();
+    }
+    crate::support::git(dir.path(), &["init", "-q"]);
+    crate::support::git(dir.path(), &["add", "."]);
+    crate::support::git(dir.path(), &["commit", "-qm", "fleet"]);
+    let found = super::watched(&Git::at(dir.path().join(".git")), "HEAD", None).unwrap();
+    let paths: Vec<String> = found.iter().map(Watched::path).collect();
+    assert_eq!(
+        paths,
+        ["types/server/system.toml", "layers/psst/system.toml"]
+    );
+    assert_eq!(found[1].key(), "release layers/psst/psst");
 }

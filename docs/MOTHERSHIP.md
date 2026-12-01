@@ -17,6 +17,7 @@ Mothership installs a set of machines from one git repo, the fleet, and keeps ea
 - **Fleet**: the git repo that describes every machine.
 - **Owner**: the person the fleet belongs to.
 - **Device type**: a kind of machine the fleet describes. Every machine follows one type, and machines of the same type end up identical, such as `office-pc` or `db-server`.
+- **Layer**: system files several types include, such as a Debian base.
 - **Home**: a user's files in a type.
 - **Apply**: mothership brings the fleet's changes to the machine.
 - **Scan**: mothership lists how the machine differs from its type.

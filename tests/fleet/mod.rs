@@ -264,3 +264,93 @@ fn readers_are_the_units_reading_a_changed_file_or_folder() {
     assert_eq!(readers(&["/etc/ssh"]), ["sshd.service"]);
     assert!(readers(&["/etc/ssh/sshd_config", "/etc/hostname"]).is_empty());
 }
+
+fn layer(dir: &TempDir, name: &str, system: &str, files: &[&str]) {
+    let layer_dir = layer_dir(dir.path(), name);
+    for file in files {
+        let path = layer_dir.join(ETC_DIR).join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+    }
+    fs::create_dir_all(&layer_dir).unwrap();
+    fs::write(layer_dir.join(SYSTEM_TOML), system).unwrap();
+}
+
+#[test]
+fn a_type_takes_in_what_its_layers_hold() {
+    let dir =
+        checkout("include = [\"psst\"]\npackages = [\"base\"]\nservices = [\"sshd.service\"]\n");
+    let hash = "a".repeat(64);
+    layer(
+        &dir,
+        "psst",
+        &format!(
+            "packages = [\"jq\"]\nservices = [\"psst-relay.service\"]\n\
+             etc_readers = {{ psst = [\"psst-relay.service\"] }}\n\
+             [etc_checks]\n\"psst/relay.toml\" = [\"true\"]\n\
+             [releases.psst]\nrepo = \"me/psst\"\nversion = \"1.2.0\"\n\
+             binaries.psst-relay = {{ asset = \"psst-relay\", sha256 = \"{hash}\" }}\n"
+        ),
+        &["psst/relay.toml"],
+    );
+    let fleet = load(&dir, &[], &intel()).unwrap();
+    assert_eq!(fleet.system.packages, ["base", "jq"]);
+    assert_eq!(
+        fleet.system.services,
+        ["sshd.service", "psst-relay.service"]
+    );
+    assert!(fleet.system.releases.contains_key("psst"));
+    let relay = Path::new("psst/relay.toml");
+    assert!(fleet.etc.contains(relay));
+    assert_eq!(fleet.layer(relay), Some("psst"));
+    assert_eq!(fleet.layer(Path::new("locale.conf")), None);
+    assert_eq!(fs::read(fleet.etc_source(relay)).unwrap(), b"psst");
+    assert_eq!(
+        fleet.etc_system_path(relay),
+        dir.path().join("layers/psst/system.toml")
+    );
+    assert_eq!(
+        fleet.readers(&[&Path::new("/etc").join(relay)]),
+        ["psst-relay.service"]
+    );
+}
+
+#[test]
+fn a_layer_shares_nothing_twice_and_holds_no_secret() {
+    let including = |text: &str| checkout(&format!("include = [\"base\"]\n{text}"));
+    refused(&including(""), &[], &intel(), "includes the layer base");
+
+    let both = including("");
+    layer(&both, "base", "", &["locale.conf"]);
+    refused(
+        &both,
+        &[],
+        &intel(),
+        "etc/locale.conf is both in the workstation type and in the base layer",
+    );
+
+    let twice = including("etc_modes = { \"locale.conf\" = \"600\" }\n");
+    layer(
+        &twice,
+        "base",
+        "etc_modes = { \"locale.conf\" = \"640\" }\n",
+        &[],
+    );
+    refused(
+        &twice,
+        &[],
+        &intel(),
+        "the base layer sets [etc_modes] \"locale.conf\"",
+    );
+
+    let secret = including("");
+    layer(&secret, "base", "", &["token.age"]);
+    refused(&secret, &[], &intel(), "a layer can't hold");
+
+    let typed = including("");
+    layer(&typed, "base", "[options.a]\npackages = [\"x\"]\n", &[]);
+    refused(&typed, &[], &intel(), "which only a type sets");
+
+    let outside = checkout("include = [\"../types\"]\n");
+    refused(&outside, &[], &intel(), "isn't a plain name");
+}

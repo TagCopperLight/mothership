@@ -25,7 +25,7 @@ pub fn copy(fleet: &Fleet, rel: &Path, path: &Path, storage: Storage, seen: &See
             rel.display()
         );
     }
-    let clear = fleet.etc_dir().join(rel);
+    let clear = fleet.etc_dir(rel).join(rel);
     let mut sealed = clear.clone().into_os_string();
     sealed.push(secrets::AGE);
     let sealed = PathBuf::from(sealed);
@@ -71,8 +71,9 @@ pub fn copy(fleet: &Fleet, rel: &Path, path: &Path, storage: Storage, seen: &See
             Mode::default_for(executable, Storage::Clear).0,
         )?;
         let default = Mode::default_for(executable, storage);
+        let system_path = fleet.etc_system_path(rel);
         let rel = rel.to_string_lossy().into_owned();
-        edit_toml(&fleet.system_path(), |doc| {
+        edit_toml(&system_path, |doc| {
             if Mode(mode) == default {
                 if let Some(modes) = doc.get_mut("etc_modes").and_then(|m| m.as_table_like_mut()) {
                     modes.remove(&rel);
@@ -96,15 +97,16 @@ pub fn copy(fleet: &Fleet, rel: &Path, path: &Path, storage: Storage, seen: &See
 pub fn remove(fleet: &Fleet, rel: &Path) -> Result<()> {
     let dest = fleet.etc_source(rel);
     fs::remove_file(&dest).with_context(|| format!("removing {}", dest.display()))?;
-    let root = fleet.etc_dir();
+    let root = fleet.etc_dir(rel);
     for dir in dest.ancestors().skip(1).take_while(|dir| *dir != root) {
         if fs::read_dir(dir)?.next().is_some() {
             break;
         }
         fs::remove_dir(dir)?;
     }
+    let system_path = fleet.etc_system_path(rel);
     let rel = rel.to_string_lossy();
-    edit_toml(&fleet.system_path(), |doc| {
+    edit_toml(&system_path, |doc| {
         for table in &fleet.blocks {
             if let Some(array) = find_array(doc, table, &["etc"]) {
                 doc::remove(array, &rel);

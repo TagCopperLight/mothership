@@ -4,6 +4,9 @@
 mothership.toml           whether machines apply on their own, the recovery key, which install adds, and the mothership release every machine runs
 machines/desk.toml        a machine's type, options, the folders it may sign, and its public keys
 shared/                   files and secrets several homes get, linked from each home or root's secrets
+layers/psst/
+├── system.toml           packages, services, releases and etc_ settings several types include
+└── etc/                  files copied into /etc on machines of those types
 types/workstation/
 ├── system.toml           packages, services, releases, hardware and options
 ├── etc/                  files copied into /etc
@@ -21,6 +24,7 @@ types/workstation/
 A home links each shared file it wants, one link per file, and only the homes linking a file get it. Scan reports a shared file no home links. An encrypted file in a type's `etc/` or `services/` can link a shared secret too, which root then opens. A template reads a secret with `{{ include ".secrets/api-key.age" | decrypt }}`, and then needs `private_` in its name. It can read `.profile` (the type), `.user`, `.options` (the options the machine turns on) and `.hardware` (the names of the hardware blocks it detects), such as `{{ if has "nvidia" .hardware }}`. With `ssh_from = ["workstation", "server/dev"]` in `user.toml`, `.authorized_keys` lists the SSH keys of every workstation user and of dev on every server, for an `authorized_keys.tmpl` to write.
 
 ```toml
+include = ["psst"]
 packages = ["base", "linux", "git"]
 services = ["NetworkManager.service"]
 etc_readers = { "ssh/sshd_config.d" = ["sshd.service"] }
@@ -43,7 +47,7 @@ packages = ["sbctl"]
 etc = ["kernel/cmdline"]
 ```
 
-`etc_readers` names the units that read a file or folder of `/etc`: when apply or review changes it, the running ones restart. Apply runs a file's check on the new version, given as the last argument, and refuses to write it when the check fails, so a broken `sudoers` can't lock you out. A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
+`include` adds what each named layer of `layers/` holds. A layer's `system.toml` takes `packages`, `built_packages`, `services`, `releases` and the `etc_` tables, and its `etc/` holds files in clear: a secret stays in each type. A type and its layers can't hold the same file, or name the same release or `etc_` entry, twice. `etc_readers` names the units that read a file or folder of `/etc`: when apply or review changes it, the running ones restart. Apply runs a file's check on the new version, given as the last argument, and refuses to write it when the check fails, so a broken `sudoers` can't lock you out. A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
 
 ```toml
 type = "workstation"

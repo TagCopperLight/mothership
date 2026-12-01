@@ -14,7 +14,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde::de;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     ops::Deref,
     os::unix::fs::PermissionsExt,
@@ -50,6 +50,7 @@ pub struct Repo {
     pub blocks: Vec<Table>,
     pub etc: BTreeSet<PathBuf>,
     pub etc_elsewhere: BTreeSet<PathBuf>,
+    etc_layers: BTreeMap<PathBuf, String>,
     pub secret_etc: BTreeSet<PathBuf>,
     pub ignore: Ignore,
     pub profiles: Vec<Profile>,
@@ -121,6 +122,7 @@ impl Deref for Member {
 }
 
 pub const TYPES: &str = "types";
+pub const LAYERS: &str = "layers";
 pub const SYSTEM_TOML: &str = "system.toml";
 pub const USER_TOML: &str = "user.toml";
 pub const ETC_DIR: &str = "etc";
@@ -252,8 +254,6 @@ impl Repo {
         let type_dir = type_dir(&dir, device_type);
         let system_path = type_dir.join(SYSTEM_TOML);
         let mut system: System = read_toml(&system_path)?;
-        crate::release::check(&system.releases)
-            .with_context(|| format!("reading {}", system_path.display()))?;
 
         if let Some(name) = system
             .options
@@ -306,22 +306,7 @@ impl Repo {
                 bail!("etc/{} is both in clear and encrypted", file.rel.display());
             }
         }
-        for (file, check) in &system.etc_checks {
-            if !all.contains(file) {
-                bail!(
-                    "[etc_checks] of {} names etc/{}, which isn't there",
-                    system_path.display(),
-                    file.display()
-                );
-            }
-            if check.is_empty() {
-                bail!(
-                    "[etc_checks] of {} gives etc/{} no command",
-                    system_path.display(),
-                    file.display()
-                );
-            }
-        }
+        check_etc_checks(&system, &all, &system_path)?;
         let mut owned = BTreeSet::new();
         for file in active
             .iter()
@@ -347,6 +332,28 @@ impl Repo {
             .iter()
             .flat_map(|b| b.etc.iter().cloned())
             .collect();
+
+        let mut etc_layers = BTreeMap::new();
+        for name in system.include.clone() {
+            let (layer, files) = load_layer(&dir, &name)
+                .with_context(|| format!("{} includes the layer {name}", system_path.display()))?;
+            for rel in files {
+                if !all.insert(rel.clone()) {
+                    let other = match etc_layers.get(&rel) {
+                        Some(other) => format!("the {other} layer"),
+                        None => format!("the {device_type} type"),
+                    };
+                    bail!(
+                        "etc/{} is both in {other} and in the {name} layer",
+                        rel.display()
+                    );
+                }
+                etc_layers.insert(rel, name.clone());
+            }
+            system.absorb(layer, &name)?;
+        }
+        crate::release::check(&system.releases)
+            .with_context(|| format!("reading {}", system_path.display()))?;
         let etc = all.difference(&etc_elsewhere).cloned().collect();
 
         for block in active {
@@ -367,6 +374,7 @@ impl Repo {
             blocks,
             etc,
             etc_elsewhere,
+            etc_layers,
             secret_etc,
             ignore,
             profiles,
@@ -415,12 +423,34 @@ impl Repo {
         self.type_dir.join(SYSTEM_TOML)
     }
 
-    pub fn etc_dir(&self) -> PathBuf {
-        self.type_dir.join(ETC_DIR)
+    pub fn layer(&self, rel: &Path) -> Option<&str> {
+        self.etc_layers.get(rel).map(String::as_str)
+    }
+
+    pub fn etc_folder(&self, rel: &Path) -> PathBuf {
+        match self.layer(rel) {
+            Some(name) => layer_dir(&self.dir, name),
+            None => self.type_dir.clone(),
+        }
+    }
+
+    pub fn etc_dir(&self, rel: &Path) -> PathBuf {
+        self.etc_folder(rel).join(ETC_DIR)
+    }
+
+    pub fn etc_system_path(&self, rel: &Path) -> PathBuf {
+        self.etc_folder(rel).join(SYSTEM_TOML)
+    }
+
+    pub fn layer_paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.system
+            .include
+            .iter()
+            .map(|name| layer_dir(&self.dir, name).join(SYSTEM_TOML))
     }
 
     pub fn etc_source(&self, rel: &Path) -> PathBuf {
-        let path = self.etc_dir().join(rel);
+        let path = self.etc_dir(rel).join(rel);
         if !self.secret_etc.contains(rel) {
             return path;
         }
@@ -506,6 +536,59 @@ pub fn users(type_dir: &Path) -> Result<Vec<String>> {
 
 pub fn type_dir(fleet_dir: &Path, name: &str) -> PathBuf {
     fleet_dir.join(TYPES).join(name)
+}
+
+pub fn layer_dir(fleet_dir: &Path, name: &str) -> PathBuf {
+    fleet_dir.join(LAYERS).join(name)
+}
+
+fn load_layer(fleet_dir: &Path, name: &str) -> Result<(System, BTreeSet<PathBuf>)> {
+    check_name(name)?;
+    let dir = layer_dir(fleet_dir, name);
+    let path = dir.join(SYSTEM_TOML);
+    let system: System = read_toml(&path)?;
+    if !system.include.is_empty()
+        || system.aur_helper.is_some()
+        || !system.hardware.is_empty()
+        || !system.options.is_empty()
+    {
+        bail!(
+            "{} sets include, aur_helper, hardware or options, which only a type sets",
+            path.display()
+        );
+    }
+    let mut files = BTreeSet::new();
+    for file in etc_files(&dir)? {
+        if file.storage == Storage::Encrypted {
+            bail!(
+                "{} is a secret, which a layer can't hold: keep it in each type's etc/",
+                file.source.display()
+            );
+        }
+        files.insert(file.rel);
+    }
+    check_etc_checks(&system, &files, &path)?;
+    Ok((system, files))
+}
+
+fn check_etc_checks(system: &System, files: &BTreeSet<PathBuf>, path: &Path) -> Result<()> {
+    for (file, check) in &system.etc_checks {
+        if !files.contains(file) {
+            bail!(
+                "[etc_checks] of {} names etc/{}, which isn't there",
+                path.display(),
+                file.display()
+            );
+        }
+        if check.is_empty() {
+            bail!(
+                "[etc_checks] of {} gives etc/{} no command",
+                path.display(),
+                file.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 pub struct EtcFile {

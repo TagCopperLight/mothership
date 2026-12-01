@@ -26,7 +26,7 @@ A refused commit on `main`, such as one nobody signed, stops every machine at th
 
 ### Limited signers
 
-A signer can be limited to some folders, such as `types/db-server`. It then signs only changes under them, and adds or drops only signers whose folders sit inside its own. So a machine limited to its type can't touch another type, and only a machine that signs everything can bring in a machine of another type. The probe's signer is limited to image versions, and its public half sits in the file of the machine that runs it ([PROBE](PROBE.md)).
+A signer can be limited to some folders, such as `types/db-server`. It then signs only changes under them, and adds or drops only signers whose folders sit inside its own. So a machine limited to its type can't touch another type, or a layer other types include, and only a machine that signs everything can bring in a machine of another type. The probe's signer is limited to image versions, and its public half sits in the file of the machine that runs it ([PROBE](PROBE.md)).
 
 ### How a machine checks
 

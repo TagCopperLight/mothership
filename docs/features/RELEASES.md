@@ -13,7 +13,7 @@ A type can run binaries that a GitHub repo publishes in its releases, the way ma
 
 ### In the fleet
 
-The type's `system.toml` names each repo once, with the release it runs and the binaries it takes from it:
+The type's `system.toml`, or a layer it includes, names each repo once, with the release it runs and the binaries it takes from it:
 
 ```toml
 [releases.psst]

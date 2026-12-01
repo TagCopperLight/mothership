@@ -420,7 +420,7 @@ fn an_etc_copy_refuses_what_was_not_shown_or_changed_since() {
     let seen = shown(&machine);
     fs::write(&machine, "two\n").unwrap();
     assert!(copy(&seen).is_err());
-    assert!(!checkout.fleet.etc_dir().join(rel).exists());
+    assert!(!checkout.fleet.type_dir.join("etc").join(rel).exists());
     copy(&shown(&machine)).unwrap();
     assert_eq!(checkout.read("types/workstation/etc/hosts"), "two\n");
 }
@@ -445,7 +445,7 @@ fn copying_keeps_a_mode_git_cannot_in_etc_modes() {
             .system()
             .ends_with("\n[etc_modes]\n\"sudoers.d/wheel\" = \"640\"\n")
     );
-    let copied = checkout.fleet.etc_dir().join(rel);
+    let copied = checkout.fleet.type_dir.join("etc").join(rel);
     let mode = fs::metadata(&copied).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o644);
 
@@ -586,4 +586,74 @@ fn review_writes_mothership_s_recipes_workflow_into_the_fleet() {
         checkout.read(crate::services::WORKFLOW_PATH),
         crate::services::WORKFLOW
     );
+}
+
+impl Checkout {
+    fn layered() -> Self {
+        let Checkout { dir, .. } = Checkout::new();
+        let layer = dir.path().join("layers/psst");
+        fs::create_dir_all(layer.join("etc/psst")).unwrap();
+        fs::write(layer.join("etc/psst/relay.toml"), "").unwrap();
+        fs::write(
+            layer.join(crate::fleet::SYSTEM_TOML),
+            "packages = [\"jq\"]\n",
+        )
+        .unwrap();
+        let system = dir.path().join("types/workstation/system.toml");
+        fs::write(&system, format!("include = [\"psst\"]\n{SYSTEM}")).unwrap();
+        let repo = Repo::new(dir.path().to_path_buf(), "workstation", &[], &laptop()).unwrap();
+        let fleet = Fleet::of(repo, &crate::support::current_user());
+        Checkout { dir, fleet }
+    }
+}
+
+#[test]
+fn review_changes_a_layers_file_and_list_in_the_layer() {
+    let checkout = Checkout::layered();
+    let type_before = checkout.system();
+    let machine = checkout.dir.path().join("relay.toml");
+    fs::write(&machine, "port = 1\n").unwrap();
+    fs::set_permissions(&machine, fs::Permissions::from_mode(0o600)).unwrap();
+    let rel = Path::new("psst/relay.toml");
+    etc::copy(
+        &checkout.fleet,
+        rel,
+        &machine,
+        Storage::Clear,
+        &shown(&machine),
+    )
+    .unwrap();
+    assert_eq!(
+        checkout.read("layers/psst/etc/psst/relay.toml"),
+        "port = 1\n"
+    );
+    assert!(
+        checkout
+            .read("layers/psst/system.toml")
+            .contains("\"psst/relay.toml\" = \"600\"")
+    );
+
+    checkout.apply(Add::UnlistPackage("jq".into()), "");
+    assert_eq!(
+        checkout.read("layers/psst/system.toml").lines().next(),
+        Some("packages = []")
+    );
+    assert_eq!(checkout.system(), type_before);
+
+    etc::remove(&checkout.fleet, rel).unwrap();
+    assert!(!checkout.dir.path().join("layers/psst/etc/psst").exists());
+    assert!(!checkout.read("layers/psst/system.toml").contains("relay"));
+}
+
+#[test]
+fn review_offers_no_secret_in_a_layer() {
+    let add = |layer: Option<&str>| Add::CopyEtc {
+        rel: PathBuf::from("psst/relay.toml"),
+        storage: Storage::Clear,
+        layer: layer.map(str::to_owned),
+    };
+    assert!(add(None).encrypted().is_some());
+    let layered = add(Some("psst"));
+    assert!(layered.encrypted().is_none());
+    assert!(layered.describe().contains("the psst layer's etc/"));
 }

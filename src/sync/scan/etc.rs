@@ -49,6 +49,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         }
         let item =
             |change, detail| Item::new(Kind::Etc, change, path.display().to_string(), detail);
+        let layer = fleet.layer(rel).map(str::to_owned);
         let item = match compare(fleet, rel, &path)? {
             Compare::Same => None,
             Compare::Differs => Some(
@@ -56,6 +57,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
                     .with(Add::CopyEtc {
                         rel: rel.clone(),
                         storage: Storage::Clear,
+                        layer: layer.clone(),
                     })
                     .reverting(Etc::Write(path.clone()))
                     .showing(fleet_side(fleet, rel, Some(&path)))
@@ -63,7 +65,10 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
             ),
             Compare::Missing => Some(
                 item(Change::Removed, "deleted")
-                    .with(Add::RemoveEtc(rel.clone()))
+                    .with(Add::RemoveEtc {
+                        rel: rel.clone(),
+                        layer,
+                    })
                     .reverting(Etc::Write(path.clone()))
                     .showing(fleet_side(fleet, rel, None)),
             ),
@@ -127,6 +132,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
                 .with(Add::CopyEtc {
                     rel,
                     storage: Storage::Clear,
+                    layer: None,
                 })
                 .reverting(Etc::Delete(path.clone()))
                 .showing(Preview::Contents(path.clone()))
@@ -198,6 +204,7 @@ fn edited(package: &Package, backup: &Backup, rel: &Path) -> Result<Option<Item>
     let item = item(Change::Edited, "edited").with(Add::CopyEtc {
         rel: rel.to_path_buf(),
         storage: Storage::Clear,
+        layer: None,
     });
     let item = match backup.origin {
         Origin::Archive if package.archive.cached() => item
