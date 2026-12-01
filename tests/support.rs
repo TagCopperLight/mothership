@@ -18,7 +18,7 @@ pub fn name_recovery(dir: &Path) -> age::x25519::Identity {
     let key = age::x25519::Identity::generate();
     let signing = crate::trust::sign::public(&crate::trust::sign::recovery_key(&key)).unwrap();
     let text = format!(
-        "[recovery]\nage = \"{}\"\nsigning = \"{signing}\"\n",
+        "apply = \"manual\"\n\n[recovery]\nage = \"{}\"\nsigning = \"{signing}\"\n",
         key.to_public()
     );
     fs::write(dir.join(MANIFEST), text).unwrap();

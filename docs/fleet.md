@@ -1,7 +1,7 @@
 # Writing a fleet
 
 ```text
-mothership.toml           the recovery key, which install adds, and the mothership release every machine runs
+mothership.toml           whether machines apply on their own, the recovery key, which install adds, and the mothership release every machine runs
 machines/desk.toml        a machine's type, options, the folders it may sign, and its public keys
 shared/                   files and secrets several homes get, linked from each home or root's secrets
 types/workstation/
@@ -15,6 +15,8 @@ types/workstation/
     ├── user.toml         groups, shell, linger, user services, tools and ssh_from
     └── ignore.txt
 ```
+
+`mothership.toml` must say `apply = "automatic"`, so every machine applies a push within a minute, or `apply = "manual"`, so a machine changes only when someone runs `sudo mothership apply` on it.
 
 A home links each shared file it wants, one link per file, and only the homes linking a file get it. Scan reports a shared file no home links. An encrypted file in a type's `etc/` or `services/` can link a shared secret too, which root then opens. A template reads a secret with `{{ include ".secrets/api-key.age" | decrypt }}`, and then needs `private_` in its name. It can read `.profile` (the type) and `.user`. With `ssh_from = ["workstation", "server/dev"]` in `user.toml`, `.authorized_keys` lists the SSH keys of every workstation user and of dev on every server, for an `authorized_keys.tmpl` to write.
 

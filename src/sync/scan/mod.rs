@@ -111,6 +111,7 @@ pub fn checks(fleet: &Fleet, db: &Db, record: &Record, which: Checks) -> Result<
     items.extend(account::users(fleet)?);
     items.extend(shared::unlinked(fleet)?);
     items.extend(keys::untrusted(fleet)?);
+    items.extend(crate::sync::automatic::items(fleet)?);
     for item in &mut items {
         let user = item.member.map(|i| fleet.members[i].name.as_str());
         if item.section == Section::Machine

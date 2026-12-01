@@ -57,6 +57,7 @@ pub fn scan(fleet: &Fleet, ships: &Ships) -> Result<Vec<Item>> {
             .into_iter()
             .filter(|item| {
                 item.subject != crate::probe::unit::TIMER_NAME
+                    && item.subject != crate::sync::automatic::TIMER_NAME
                     && !crate::services::account::ours(&item.subject)
             })
             .collect()

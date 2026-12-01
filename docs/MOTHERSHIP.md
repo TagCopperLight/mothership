@@ -5,7 +5,7 @@ Mothership installs a set of machines from one git repo, the fleet, and keeps ea
 ## Requirements
 
 1. A dead machine comes back with one install command, the owner's logins and a data restore.
-2. The fleet holds the truth: a push reaches every machine it concerns, without logging in to each.
+2. The fleet holds the truth: a push reaches every machine it concerns, without logging in to each, unless the fleet turns that off.
 3. Nothing changes on a machine unseen: every difference from the fleet shows up, and the owner settles each one.
 4. A push alone never reaches root, so a stolen git login or an AI agent that can push can't take a machine.
 5. Secrets live in the fleet, encrypted, and each machine and user opens only its own.
@@ -35,7 +35,7 @@ flowchart LR
     a -- "signed push" --> git[("Fleet repo")]
     probe["Probe"] -- "signed version bumps" --> git
     reg[("Image registries and releases")] --> probe
-    git -- "polled every minute: fetch, check signatures, apply" --> machines
+    git -- "checked every minute: fetch, check signatures, apply" --> machines
     subgraph machines["Machines"]
         a["Machine A"]
         b["Machine B"]

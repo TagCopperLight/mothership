@@ -1,14 +1,16 @@
 # Install sets up a new fleet's first machine
 
-I wrote a new fleet: its types, but no machines and no `mothership.toml`. The machine has nothing
-of mothership yet.
+I wrote a new fleet: its types and a `mothership.toml` that only says how machines apply, but no
+machines. The machine has nothing of mothership yet.
 
 ```console
 $ mkdir ~/new && git -C /var/lib/mothership/fleet archive HEAD types | tar -x -C ~/new &&
+> echo 'apply = "manual"' > ~/new/mothership.toml &&
 > git -C ~/new init -q -b main && git -C ~/new add -A &&
 > git -C ~/new -c user.name=Me -c user.email=me@example.com commit -q -m "A new fleet" &&
 > git clone -q --bare ~/new ~/fleet.git
 $ mkdir ~/signed && git -C /var/lib/mothership/fleet archive HEAD types machines | tar -x -C ~/signed &&
+> echo 'apply = "manual"' > ~/signed/mothership.toml &&
 > git -C ~/signed init -q -b main && git -C ~/signed add -A &&
 > git -C ~/signed -c user.name=Me -c user.email=me@example.com commit -q -m "A signed fleet" &&
 > git clone -q --bare ~/signed ~/signed.git
@@ -42,7 +44,7 @@ Trust the fleet as it is [y/N]? y
 ...
 Trust box as workstation:
   A machines/box.toml
-  A mothership.toml
+  M mothership.toml
 Commit and push [y/N]? y
 Committed [0-9a-f]{12} Trust box as workstation (re)
 ```

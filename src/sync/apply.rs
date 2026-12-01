@@ -35,6 +35,13 @@ pub fn run() -> Result<()> {
     settled(&fleet)
 }
 
+pub fn unattended() -> Result<()> {
+    match follow(&mut |_| Ok(true), ServiceManager::Running)? {
+        Some(fleet) => settled(&fleet),
+        None => Ok(()),
+    }
+}
+
 pub fn unasked(service_manager: ServiceManager) -> Result<()> {
     follow(&mut |_| Ok(true), service_manager).map(drop)
 }

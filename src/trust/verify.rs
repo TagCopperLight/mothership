@@ -170,12 +170,7 @@ pub fn signed_commit(
     message: &str,
     key: &PrivateKey,
 ) -> Result<String> {
-    let who = format!(
-        "{who} {} +0000",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_secs()
-    );
+    let who = format!("{who} {} +0000", crate::util::time::now()?);
     let payload =
         format!("tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n\n{message}\n");
     let signature = sign::sign(key, payload.as_bytes())?;
