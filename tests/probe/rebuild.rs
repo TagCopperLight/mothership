@@ -74,6 +74,7 @@ fn a_base_with_a_new_digest_asks_the_project_to_rebuild_its_version() {
             recipe: false,
             ports: Vec::new(),
             callers: Default::default(),
+            health: None,
         },
         dockerfile: None,
     }];
@@ -170,6 +171,7 @@ fn a_recipe_whose_base_changes_asks_the_fleet_to_rebuild_it() {
             recipe: true,
             ports: Vec::new(),
             callers: Default::default(),
+            health: None,
         },
         dockerfile: Some("FROM caddy:2.8.4-builder\n".into()),
     }];

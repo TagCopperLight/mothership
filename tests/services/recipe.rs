@@ -11,6 +11,7 @@ fn caddy() -> Image {
         recipe: true,
         ports: Vec::new(),
         callers: Default::default(),
+        health: None,
     }
 }
 

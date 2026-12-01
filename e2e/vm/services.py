@@ -46,6 +46,7 @@ FLEET = "/var/lib/mothership/fleet"
 STAND_IN = "stand0"
 LATE = "late0"
 LINK = "link.app.app.extra.extra"
+IN_CONTAINER = "echo > /dev/tcp/127.0.0.1/80 && ! echo > /dev/tcp/127.0.0.1/22"
 
 
 def main() -> int:
@@ -399,6 +400,8 @@ def fleet(tmp: Path, image: str, registry: Registry, root: x25519.Identity) -> P
     for other in ["extra", "lonely"]:
         (server / f"services/{other}/service.toml").write_text(
             pinned(image, registry, "1.0.0", mine=False).replace("[images.app]", f"[images.{other}]"))
+    with (server / "services/extra/service.toml").open("a") as toml:
+        toml.write(f"health = {json.dumps(['bash', '-c', IN_CONTAINER])}\n")
     archive = tmp / "fleet.tar"
     with tarfile.open(archive, "w") as tar:
         tar.add(work, arcname=".")
@@ -460,7 +463,9 @@ sudo ip link set {STAND_IN} up
     data = partial(data_of, vm)
 
     vm.run("sudo install -D -m 644 /dev/null /srv/extra/moved/file")
-    expect(apply(), "Started app", "Started extra")
+    started = apply()
+    expect(started, "Started app", "Started extra")
+    assert "isn't healthy" not in started.stdout, "extra's check runs in its container's network"
     mapped = int(vm.run("grep ^services: /etc/subuid").stdout.split(":")[1]) + 999
     expect(vm.run("sudo stat -c '%u:%g %a' /srv/extra /srv/extra/moved/file"),
            f"{mapped}:{mapped} 700", f"{mapped}:{mapped} 644")

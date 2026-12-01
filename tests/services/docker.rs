@@ -86,7 +86,7 @@ fn container(status: &str, exit_code: i64, restart_count: i64) -> Container {
         "Id": "c1",
         "Name": "/app-web-1",
         "Image": "sha256:0",
-        "State": {"Status": status, "ExitCode": exit_code, "Health": null},
+        "State": {"Status": status, "ExitCode": exit_code, "Pid": 0, "Health": null},
         "RestartCount": restart_count,
         "Config": {"Labels": null},
     }))
