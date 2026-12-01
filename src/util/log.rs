@@ -1,4 +1,4 @@
-use std::{io, os::unix::net::UnixDatagram, sync::OnceLock};
+use std::{io, os::unix::net::UnixDatagram, path::Path, sync::OnceLock};
 
 const SOCKET: &str = "/run/systemd/journal/socket";
 const IDENTIFIER: &str = "mothership";
@@ -34,11 +34,14 @@ pub fn topic(level: Level, topic: &str, text: &str) {
 }
 
 fn write(level: Level, topic: Option<&str>, text: &str) {
-    if !to_journal() {
+    let under_systemd = to_journal();
+    if !under_systemd {
         match level {
             Level::Error => eprintln!("Error: {text}"),
             Level::Warn | Level::Info => println!("{text}"),
         }
+    }
+    if !under_systemd && (topic.is_none() || !Path::new(SOCKET).exists()) {
         return;
     }
     if let Err(e) = send(&entry(level, topic, text)) {

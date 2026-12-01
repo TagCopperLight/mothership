@@ -32,6 +32,8 @@ Apply downloads each asset the fleet added or changed, checks its hash, and writ
 
 After replacing binaries, apply restarts every running unit of the type's `services` list whose command is one of them: systemd gives each unit's command, drop-ins included. Apply keeps the old binaries until the restarted units stay up for 30 seconds. When one fails, apply puts the old binaries back, restarts the units again, and shows the release under "Needs attention" without trying that version again until the fleet changes. Apply lists the units it restarted. A unit that starts the binary through a shell or a script, a user unit, or a program outside systemd keeps the old binary until it starts again.
 
+Apply writes each release it moved to the journal, even when run by hand, with the topic `apply/releases/<name>` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)): a release that went back as a warning, and one that runs its new version as info.
+
 ### Scan
 
 - A binary the machine lacks, or one the fleet moved to another version, shows under "Coming from the fleet".

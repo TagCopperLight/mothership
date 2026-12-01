@@ -60,7 +60,11 @@ fn releases(sha256: &str) -> BTreeMap<String, Release> {
     )])
 }
 
-fn run(machine: &Machine, failed: &mut Failed, changes: &[&Change]) -> Result<()> {
+fn run(
+    machine: &Machine,
+    failed: &mut Failed,
+    changes: &[&Change],
+) -> Result<(Vec<String>, Option<String>)> {
     let releases = releases(&crate::util::hash::sha256(b"new"));
     let services = ["psst-relay.service".to_owned(), "sshd.service".to_owned()];
     let get = |url: &str| {
@@ -78,7 +82,13 @@ fn run(machine: &Machine, failed: &mut Failed, changes: &[&Change]) -> Result<()
         },
         pause: &|_| {},
     };
-    swap(&releases, &services, changes, &get, &units, failed)
+    let swapped = swap(&releases, &services, changes, &get, &units, failed)?;
+    let names = swapped
+        .releases
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    Ok((names, swapped.failure))
 }
 
 #[test]
@@ -86,7 +96,8 @@ fn a_new_binary_restarts_only_the_running_units_that_run_it() {
     let machine = Machine::new(&[("active", 0)]);
     fs::write(machine.path(), b"old").unwrap();
     let mut failed = Failed::default();
-    run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
+    let swapped = run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
+    assert_eq!(swapped, (vec!["psst".to_owned()], None));
     assert_eq!(fs::read(machine.path()).unwrap(), b"new");
     assert_eq!(*machine.restarted.borrow(), ["psst-relay.service"]);
     assert!(!failed.holds(
@@ -104,7 +115,10 @@ fn a_unit_that_fails_after_the_update_gets_the_old_binary_back() {
         let machine = Machine::new(&states);
         fs::write(machine.path(), b"old").unwrap();
         let mut failed = Failed::default();
-        run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
+        let (names, failure) =
+            run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
+        assert_eq!(names, ["psst"]);
+        assert!(failure.unwrap().contains("psst-relay.service"));
         assert_eq!(fs::read(machine.path()).unwrap(), b"old");
         assert_eq!(machine.restarted.borrow().len(), 2);
         assert!(failed.holds(

@@ -121,7 +121,7 @@ pub fn run(fleet: &Fleet, actions: &[&Action]) -> Result<()> {
                 deploy::remove(&docker, &places, name, entry)?;
                 state.services.remove(name);
                 state.save()?;
-                println!("Removed {name}, keeping {}", places.data(name).display());
+                deploy::removed(&places, name);
             }
             Action::Overwrite { service, file } => {
                 overwrite.push((service, file.clone()));
@@ -162,7 +162,7 @@ fn teardown(fleet: &Fleet) -> Result<()> {
             deploy::remove(&docker, &places, &name, &entry)?;
             state.services.remove(&name);
             state.save()?;
-            println!("Removed {name}, keeping {}", places.data(&name).display());
+            deploy::removed(&places, &name);
         }
     }
     account::teardown()?;

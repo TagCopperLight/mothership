@@ -2,6 +2,7 @@ use super::{Get, Release, fetch, owner, state::Failed};
 use crate::{
     fleet::Fleet,
     system::systemd::{self, Shown},
+    util::log::{self, Level},
     util::{cmd, file},
 };
 use anyhow::{Context, Result, bail};
@@ -42,26 +43,45 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
         restart: &|units| cmd::root("systemctl", &[&["restart", "--"][..], units].concat()),
         pause: &thread::sleep,
     };
+    let releases = &fleet.system.releases;
     let mut failed = Failed::load()?;
-    swap(
-        &fleet.system.releases,
+    let swapped = swap(
+        releases,
         &fleet.system.services,
         changes,
         &crate::util::http::download,
         &units,
         &mut failed,
     )?;
-    failed.save()
+    failed.save()?;
+    for name in swapped.releases {
+        let version = &releases[name].version;
+        let topic = format!("apply/releases/{name}");
+        match &swapped.failure {
+            None => log::topic(Level::Info, &topic, &format!("{name} runs {version}")),
+            Some(why) => log::topic(
+                Level::Warn,
+                &topic,
+                &format!("{name} {version} failed to start, so its binaries went back: {why}"),
+            ),
+        }
+    }
+    Ok(())
 }
 
-pub fn swap(
-    releases: &BTreeMap<String, Release>,
+pub struct Swapped<'a> {
+    releases: BTreeSet<&'a str>,
+    failure: Option<String>,
+}
+
+pub fn swap<'a>(
+    releases: &'a BTreeMap<String, Release>,
     services: &[String],
     changes: &[&Change],
     get: Get,
     units: &Units,
     failed: &mut Failed,
-) -> Result<()> {
+) -> Result<Swapped<'a>> {
     let mut new = Vec::new();
     let mut touched = BTreeSet::new();
     for change in changes {
@@ -95,24 +115,28 @@ pub fn swap(
             shown.running() && shown.programs.iter().any(|p| paths.contains(&p.as_path()))
         })
         .collect();
+    let mut swapped = Swapped {
+        releases: touched,
+        failure: None,
+    };
     if running.is_empty() {
-        return Ok(());
+        return Ok(swapped);
     }
     let names: Vec<&str> = running.iter().map(|shown| shown.unit.as_str()).collect();
     (units.restart)(&names)?;
     println!("Restarted {}", names.join(", "));
     let Err(why) = watch(units, &running) else {
-        return Ok(());
+        return Ok(swapped);
     };
     for (path, _, old) in &new {
         put(path, old.as_deref())?;
     }
     (units.restart)(&names)?;
-    for name in touched {
-        failed.add(name, &releases[name]);
+    for name in &swapped.releases {
+        failed.add(name, &releases[*name]);
     }
-    println!("Put the binaries that ran before back, since {why:#}");
-    Ok(())
+    swapped.failure = Some(format!("{why:#}"));
+    Ok(swapped)
 }
 
 fn put(path: &Path, bytes: Option<&[u8]>) -> Result<()> {

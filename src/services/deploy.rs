@@ -6,7 +6,14 @@ use super::{
     port::{self, Bound},
     state::{Deployed, Pins, Problem, State, Step, Update, Waiting},
 };
-use crate::{fleet::Fleet, util::file, util::hash, util::style, util::walk};
+use crate::{
+    fleet::Fleet,
+    util::file,
+    util::hash,
+    util::log::{self, Level},
+    util::style,
+    util::walk,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
@@ -65,6 +72,16 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    fn level(&self) -> Level {
+        match self {
+            Outcome::Started | Outcome::Updated | Outcome::Waiting(_) => Level::Info,
+            Outcome::Unhealthy(_)
+            | Outcome::RolledBack(_)
+            | Outcome::Blocked(_)
+            | Outcome::Refused(_) => Level::Warn,
+        }
+    }
+
     fn said(&self, name: &str) -> String {
         match self {
             Outcome::Started => format!("Started {name}"),
@@ -82,6 +99,18 @@ impl Outcome {
             }
         }
     }
+}
+
+fn topic(name: &str) -> String {
+    format!("apply/services/{name}")
+}
+
+pub fn removed(places: &Places, name: &str) {
+    log::topic(
+        Level::Info,
+        &topic(name),
+        &format!("Removed {name}, keeping {}", places.data(name).display()),
+    );
 }
 
 pub fn fingerprint(service: &Service, rendered: &Rendered) -> String {
@@ -527,7 +556,11 @@ pub fn record(
         &mut save,
     );
     if let Ok((entry, outcome)) = &deployed {
-        println!("{}", style::clean(&outcome.said(name)));
+        log::topic(
+            outcome.level(),
+            &topic(name),
+            &style::clean(&outcome.said(name)),
+        );
         state.services.insert(name.clone(), entry.clone());
     }
     state.save()?;
