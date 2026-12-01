@@ -1,5 +1,5 @@
 use crate::{
-    fleet::{Fleet, Manager, Member, Mode, Tool},
+    fleet::{Applying, Fleet, Manager, Member, Mode, Tool},
     home::chezmoi,
     home::tools,
     package::{Archive, Distro},
@@ -32,6 +32,7 @@ pub enum Machine {
     Unit(Unit),
     CreateUser { name: String, shell: Option<String> },
     Container(services::Action),
+    Applying(Applying),
 }
 
 pub enum Etc {
@@ -100,6 +101,10 @@ impl Revert {
             }
             Revert::Machine(Machine::CreateUser { .. }) => "create it".into(),
             Revert::Machine(Machine::Container(action)) => action.describe().into(),
+            Revert::Machine(Machine::Applying(Applying::Automatic)) => {
+                "install and start it".into()
+            }
+            Revert::Machine(Machine::Applying(Applying::Manual)) => "stop and remove it".into(),
             Revert::User(User::InitChezmoi) => "write its config".into(),
             Revert::User(User::ResetDconf(_)) => "reset it to its defaults".into(),
             Revert::User(User::Linger(true)) => "turn it on".into(),
@@ -183,7 +188,7 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
         Vec::new(),
         Vec::new(),
     );
-    let mut binaries = Vec::new();
+    let (mut binaries, mut applying) = (Vec::new(), None);
     for change in changes.iter().copied() {
         match change {
             Machine::Install(name) => install.push(name.as_str()),
@@ -193,6 +198,7 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
             Machine::Unit(unit) => units.push(unit),
             Machine::CreateUser { name, shell } => users.push((name, shell)),
             Machine::Container(action) => containers.push(action),
+            Machine::Applying(wanted) => applying = Some(*wanted),
         }
     }
     let distro = Distro::here()?;
@@ -244,6 +250,9 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
     }
     if !containers.is_empty() {
         services::run(fleet, &containers)?;
+    }
+    if let Some(applying) = applying {
+        super::automatic::set(applying)?;
     }
     Ok(())
 }

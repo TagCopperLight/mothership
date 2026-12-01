@@ -107,6 +107,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
     known.insert(PathBuf::from(sign::KEY));
     known.extend(crate::services::account::WRITTEN.map(PathBuf::from));
     known.extend(crate::probe::unit::known());
+    known.extend(crate::sync::automatic::known());
     known.extend(services::global_defaults(db.distro)?);
     let known_dirs = owned_dirs
         .into_iter()

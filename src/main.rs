@@ -80,6 +80,7 @@ fn main() -> ExitCode {
     }
     let result = match &args[..] {
         [probe] if probe == "probe" => probe::run(),
+        [command] if command == "poll" => poll(),
         [start, interface @ ..] if start == "start" && interface.len() <= 1 => {
             start_services(interface.first().map(String::as_str))
         }
@@ -132,15 +133,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     if let Some(commit) = &refused
         && !matches!(command, Command::Scan)
     {
-        println!(
-            "This machine refuses {} \"{}\" of {}, which claims to be by {}, and what follows \
-             it: {}",
-            short(&commit.commit),
-            commit.subject,
-            commit.date,
-            commit.author,
-            commit.why
-        );
+        print_refused(commit);
     }
     match (command, rest) {
         (Command::Scan, []) => sync::scan::run(refused, Output::Text),
@@ -165,6 +158,40 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         (Command::Secret, [token]) => fleet::edit::secret::run(token, None),
         _ => bail!("usage: {}", usage::of(name)),
     }
+}
+
+fn print_refused(commit: &trust::verify::Refused) {
+    println!(
+        "This machine refuses {} \"{}\" of {}, which claims to be by {}, and what follows it: {}",
+        short(&commit.commit),
+        commit.subject,
+        commit.date,
+        commit.author,
+        commit.why
+    );
+}
+
+fn poll() -> anyhow::Result<()> {
+    if !system::user::is_root() {
+        bail!("mothership poll runs as root, from its timer");
+    }
+    let Some(_lock) = lock()? else {
+        return Ok(());
+    };
+    package::aur::NoPassword::remove_leftover()?;
+    checkout::require_admin_sudo()?;
+    let admin = checkout::admin()?;
+    let Some(due) = sync::automatic::due(&admin)? else {
+        return Ok(());
+    };
+    let applied = fleet_sync::sync(&admin, Remote::Fetch).and_then(|synced| {
+        if let Some(commit) = &synced.refused {
+            print_refused(commit);
+        }
+        sync::apply::unattended()
+    });
+    due.finish(&applied)?;
+    applied
 }
 
 fn start_services(interface: Option<&str>) -> anyhow::Result<()> {

@@ -91,7 +91,7 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
     let watched = watched(&git, &tip)?;
     let credential = |name: &str| file::read(&setting.credentials.join(name));
     let registry = Client::new(Box::new(Curl), credential(unit::LOGINS)?.as_deref())?;
-    let now = now()?;
+    let now = crate::util::time::now()?;
     let round = plan::Round::at(state, now);
     let verify = |item: &Watched, pin: &Pin| match recipe::built_from(
         &git,
@@ -239,12 +239,6 @@ fn root_checked() -> Result<String> {
         .find_map(|line| line.strip_suffix(&format!(" {CHECKED}")))
         .map(str::to_owned)
         .context("this machine has checked no commit of the fleet yet")
-}
-
-fn now() -> Result<u64> {
-    Ok(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs())
 }
 
 fn watched(git: &Git, commit: &str) -> Result<Vec<Watched>> {

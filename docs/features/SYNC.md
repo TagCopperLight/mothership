@@ -4,12 +4,13 @@ Changes flow both ways between the fleet and each machine. Apply brings the flee
 
 ## Requirements
 
-1. A push reaches every online machine within a minute. A machine that was off catches up when it starts or its network comes back.
-2. Apply never undoes a change made on the machine: it leaves it and says so.
-3. A machine applies only signed commits ([TRUST](TRUST.md)), and stops when its `main` and the remote's have split.
-4. Another tool, such as psst, can carry a machine's differences to the owner and bring the answers back, so review can happen away from the machine.
-5. Review changes nothing until the owner confirms all answers at once.
-6. Review puts something in the fleet only when the fleet can rebuild it.
+1. When the fleet asks for it, a push reaches every online machine within a minute, and a machine that was off catches up when it starts or its network comes back.
+2. The fleet says whether machines apply on their own or only when someone runs apply, and has no default, so every owner knows which one their machines do.
+3. Apply never undoes a change made on the machine: it leaves it and says so.
+4. A machine applies only signed commits ([TRUST](TRUST.md)), and stops when its `main` and the remote's have split.
+5. Another tool, such as psst, can carry a machine's differences to the owner and bring the answers back, so review can happen away from the machine.
+6. Review changes nothing until the owner confirms all answers at once.
+7. Review puts something in the fleet only when the fleet can rebuild it.
 
 ## Design
 
@@ -25,10 +26,13 @@ flowchart LR
 
 ### Fleet to machine: apply
 
-Each machine runs the mothership service as root, since installing packages needs it. It applies the fleet:
+`mothership.toml` sets `apply = "automatic"` or `apply = "manual"`, and mothership refuses a fleet without it. With `automatic`, apply installs a service and a timer on each machine, which run apply as root, since installing packages needs it. Every minute, the timer asks the git host for the remote's `main`, which costs one small request, and applies:
 
-- every minute, when the remote's `main` has moved: the machine asks the git host for it, which costs one small request, and checks whether the change concerns it;
-- when the machine starts, and when its network comes back, so a machine that missed a push catches up.
+- when that commit differs from the last one it tried, so a push lands within a minute, and a machine whose network comes back catches up at the next check;
+- when the machine has started since its last apply, so a service an interrupted update left stopped comes back ([SERVICES](SERVICES.md));
+- an hour after a failed apply, so a passing problem such as a registry that was down doesn't wait for the next push.
+
+When another mothership command holds the lock, such as a review, the timer waits for the next minute. The service answers yes to every question apply asks, and writes what it did and why it failed to the journal. With `manual`, apply removes the service and the timer, and nothing runs until someone runs `sudo mothership apply`.
 
 Apply fetches the fleet, checks the new commits' signatures ([TRUST](TRUST.md)), and moves the machine's `main` forward. When the machine's `main` and the remote's have split, it stops and says so. Without a network, apply and scan work from the last fleet the machine fetched.
 

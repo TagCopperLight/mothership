@@ -6,4 +6,5 @@ pub mod log;
 pub mod parallel;
 pub mod prompt;
 pub mod style;
+pub mod time;
 pub mod walk;

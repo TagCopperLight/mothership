@@ -1,5 +1,6 @@
 pub mod answer;
 pub mod apply;
+pub mod automatic;
 pub mod ignore;
 pub mod item;
 pub mod kind;

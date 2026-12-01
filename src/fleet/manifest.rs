@@ -12,6 +12,14 @@ pub struct Manifest {
     sha256: BTreeMap<String, String>,
     recovery: Option<Recovery>,
     probe: Option<Probe>,
+    apply: Option<Applying>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Applying {
+    Automatic,
+    Manual,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +60,10 @@ impl Manifest {
             .as_ref()
             .map(|recovery| Signer::recovery(&recovery.signing))
             .transpose()
+    }
+
+    pub fn applying(&self) -> Option<Applying> {
+        self.apply
     }
 
     pub fn probe_host(&self) -> Option<&str> {

@@ -33,7 +33,7 @@ mod recipients;
 pub mod stage;
 pub mod sync;
 
-pub use manifest::{MANIFEST, Manifest, Pin};
+pub use manifest::{Applying, MANIFEST, Manifest, Pin};
 
 use config::Block;
 pub use config::{
@@ -56,6 +56,7 @@ pub struct Repo {
     pub recovery: Option<Recipient>,
     pub services: Vec<services::Service>,
     pub probe_host: Option<String>,
+    pub applying: Applying,
     pub machines: Machines,
 }
 
@@ -242,6 +243,12 @@ impl Repo {
         let manifest = Manifest::read(&dir)?;
         let recovery = manifest.recovery();
         let probe_host = manifest.probe_host().map(str::to_owned);
+        let applying = manifest.applying().with_context(|| {
+            format!(
+                "{MANIFEST} must say whether machines apply a push on their own: \
+                 apply = \"automatic\" or apply = \"manual\""
+            )
+        })?;
         let type_dir = type_dir(&dir, device_type);
         let system_path = type_dir.join(SYSTEM_TOML);
         let mut system: System = read_toml(&system_path)?;
@@ -366,6 +373,7 @@ impl Repo {
             recovery,
             services,
             probe_host,
+            applying,
             machines,
         })
     }
