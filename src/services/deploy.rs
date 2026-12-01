@@ -1,5 +1,5 @@
 use super::{
-    COMPOSE, Published, Rendered, SECRETS, Service, compose,
+    COMPOSE, Check, Published, Rendered, SECRETS, Service, compose,
     confirm::Unconfirmed,
     docker::{Engine, Health, Project},
     link,
@@ -123,6 +123,11 @@ pub fn fingerprint(service: &Service, rendered: &Rendered) -> String {
         for published in &image.ports {
             fields.add(published.to_string().as_bytes());
         }
+        if let Some(health) = &image.health {
+            for arg in health.command() {
+                fields.add(arg.as_bytes());
+            }
+        }
     }
     for link in &service.links {
         fields.add(link.network().as_bytes());
@@ -222,6 +227,7 @@ fn write_override(
         Stage::Published(checked) => link::join(service, checked)?,
     };
     let mut published = serde_json::Map::new();
+    let mut health = BTreeMap::new();
     for (name, pin) in pins {
         let image = service
             .images
@@ -244,10 +250,13 @@ fn write_override(
         images.insert(name.clone(), image.reference(pin));
         services.insert(name.clone(), entry);
         published.insert(name.clone(), serde_json::to_value(&image.ports)?);
+        if let Some(check) = &image.health {
+            health.insert(name.clone(), check.clone());
+        }
     }
     let mut config = serde_json::json!({
         "services": services,
-        OWN: { "ports": published },
+        OWN: { "ports": published, "health": health },
     });
     if !declared.is_empty() {
         config["networks"] = declared.into();
@@ -278,6 +287,14 @@ fn read_override(places: &Places, name: &str) -> Result<(PathBuf, Value)> {
     let config =
         serde_json::from_slice(&text).with_context(|| format!("reading {}", path.display()))?;
     Ok((path, config))
+}
+
+fn checks(places: &Places, name: &str) -> Result<BTreeMap<String, Check>> {
+    let (path, config) = read_override(places, name)?;
+    let health: Option<BTreeMap<String, Check>> =
+        serde_json::from_value(config[OWN]["health"].clone())
+            .with_context(|| format!("reading {OWN} in {}", path.display()))?;
+    Ok(health.unwrap_or_default())
 }
 
 pub fn binding(places: &Places, name: &str) -> Result<Bindings> {
@@ -496,7 +513,7 @@ pub fn deploy(
         style::step(&format!("Starting {name}"));
         engine.up(&project)?;
         style::step(&format!("Checking that {name} stays healthy"));
-        engine.health(name)
+        engine.health(name, &checks(places, name)?)
     })();
     let failure = match started {
         Ok(Health::Healthy) => None,
@@ -710,7 +727,7 @@ fn roll_back(
         env: written_env(places, name)?,
     })?;
     style::step(&format!("Checking that {name} stays healthy"));
-    let health = engine.health(name)?;
+    let health = engine.health(name, &checks(places, name)?)?;
     engine.drop_snapshot(name)?;
     Ok(health)
 }

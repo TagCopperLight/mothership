@@ -45,6 +45,7 @@ fn watched(version: &str, repo: Option<&str>) -> Watched {
             recipe: false,
             ports: Vec::new(),
             callers: Default::default(),
+            health: None,
         },
         dockerfile: None,
     }

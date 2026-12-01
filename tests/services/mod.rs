@@ -24,6 +24,28 @@ fn a_service_pins_images_with_versions_and_digests() {
     parse(&toml("1").replace("ghcr.io/me/app", "localhost:5000/app")).unwrap();
 }
 
+#[test]
+fn a_health_check_is_a_url_or_a_command() {
+    let health = |line: &str| parse(&format!("{}health = {line}\n", toml("1")));
+    let images = health("\"http://localhost:8080/health\"").unwrap();
+    assert_eq!(
+        images["app"].health,
+        Some(Check::Url("http://localhost:8080/health".into()))
+    );
+    let images = health("[\"pg_isready\", \"-h\", \"localhost\"]").unwrap();
+    assert_eq!(
+        images["app"].health,
+        Some(Check::Command(vec![
+            "pg_isready".into(),
+            "-h".into(),
+            "localhost".into()
+        ]))
+    );
+    let err = |line: &str| format!("{:#}", health(line).unwrap_err());
+    assert!(err("\"pg_isready\"").contains("isn't an http(s) URL"));
+    assert!(err("[]").contains("names no command"));
+}
+
 fn service(dir: &Path) -> Service {
     fs::create_dir_all(dir.join(SECRETS)).unwrap();
     fs::write(dir.join(SERVICE_TOML), toml("1.0.0")).unwrap();

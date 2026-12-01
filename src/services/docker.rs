@@ -1,4 +1,4 @@
-use super::{Image, Pin, account, link, owner::Owners, registry};
+use super::{Check, Image, Pin, account, check, link, owner::Owners, registry};
 use crate::{
     system::user::User,
     util::cmd::{self, As},
@@ -21,6 +21,7 @@ const HEALTH_LIMIT: Duration = Duration::from_secs(10 * 60);
 const HEALTH_POLL: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_secs(30);
 const PROJECT_LABEL: &str = "com.docker.compose.project";
+const SERVICE_LABEL: &str = "com.docker.compose.service";
 
 pub struct Project<'a> {
     pub name: &'a str,
@@ -41,7 +42,7 @@ pub trait Engine {
     fn stop(&self, name: &str) -> Result<()>;
     fn start(&self, name: &str) -> Result<()>;
     fn down(&self, name: &str) -> Result<()>;
-    fn health(&self, name: &str) -> Result<Health>;
+    fn health(&self, name: &str, checks: &BTreeMap<String, Check>) -> Result<Health>;
     fn snapshot(&self, name: &str, data: &Path, parts: &[PathBuf]) -> Result<()>;
     fn restore(&self, name: &str, data: &Path, parts: &[PathBuf]) -> Result<()>;
     fn drop_snapshot(&self, name: &str) -> Result<()>;
@@ -68,6 +69,7 @@ pub struct Container {
 pub struct ContainerState {
     pub status: String,
     pub exit_code: i64,
+    pub pid: u32,
     pub health: Option<ContainerHealth>,
 }
 
@@ -85,12 +87,12 @@ pub struct ContainerConfig {
 }
 
 impl Container {
+    fn label(&self, label: &str) -> Option<&str> {
+        self.config.labels.as_ref()?.get(label).map(String::as_str)
+    }
+
     pub fn project(&self) -> Option<&str> {
-        self.config
-            .labels
-            .as_ref()?
-            .get(PROJECT_LABEL)
-            .map(String::as_str)
+        self.label(PROJECT_LABEL)
     }
 
     pub fn shown(&self) -> &str {
@@ -200,6 +202,34 @@ impl Docker {
             .collect())
     }
 
+    fn enter(&self, pid: &str, namespace: &str, rest: &[OsString]) -> (Command, Vec<OsString>) {
+        let mut all: Vec<OsString> = ["-U", "--preserve-credentials", namespace, "-t", pid, "--"]
+            .map(OsString::from)
+            .into();
+        all.extend_from_slice(rest);
+        (As::User(&self.user).command("nsenter", &all), all)
+    }
+
+    fn failing(
+        &self,
+        containers: &[Container],
+        checks: &BTreeMap<String, Check>,
+    ) -> Option<String> {
+        checks.iter().find_map(|(image, check)| {
+            let Some(c) = containers
+                .iter()
+                .find(|c| c.label(SERVICE_LABEL) == Some(image) && c.state.pid > 0)
+            else {
+                return Some(format!("images.{image} has no running container to check"));
+            };
+            let rest: Vec<OsString> = check.command().into_iter().map(OsString::from).collect();
+            let (command, args) = self.enter(&c.state.pid.to_string(), "-n", &rest);
+            cmd::output_within(command, "nsenter", &args, check::LIMIT)
+                .err()
+                .map(|e| format!("{} fails its health check: {e:#}", c.shown()))
+        })
+    }
+
     fn in_namespace(&self, script: &str, args: &[&Path]) -> Result<()> {
         let pid_file = account::runtime(&self.user).join("docker.pid");
         let pid = self.user.read(&pid_file)?.with_context(|| {
@@ -212,22 +242,9 @@ impl Docker {
         if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
             bail!("{} doesn't hold a process id", pid_file.display());
         }
-        let mut all: Vec<OsString> = [
-            "-U",
-            "--preserve-credentials",
-            "-m",
-            "-t",
-            &pid,
-            "--",
-            "sh",
-            "-euc",
-            script,
-            "sh",
-        ]
-        .map(OsString::from)
-        .into();
-        all.extend(args.iter().map(|p| p.as_os_str().to_owned()));
-        let command = As::User(&self.user).command("nsenter", &all);
+        let mut rest: Vec<OsString> = ["sh", "-euc", script, "sh"].map(OsString::from).into();
+        rest.extend(args.iter().map(|p| p.as_os_str().to_owned()));
+        let (command, all) = self.enter(&pid, "-m", &rest);
         cmd::status_within(command, "nsenter", &all, RUN_LIMIT)
     }
 }
@@ -271,7 +288,7 @@ impl Engine for Docker {
         cmd::status_within(self.command(&args), "docker", &args, RUN_LIMIT)
     }
 
-    fn health(&self, name: &str) -> Result<Health> {
+    fn health(&self, name: &str, checks: &BTreeMap<String, Check>) -> Result<Health> {
         let start = Instant::now();
         let mut restarts_at_start = BTreeMap::new();
         loop {
@@ -290,14 +307,19 @@ impl Engine for Docker {
                     .as_ref()
                     .is_none_or(|h| h.status == "healthy")
             });
-            if healthy && start.elapsed() >= SETTLE {
+            let failing = match healthy {
+                true => self.failing(&containers, checks),
+                false => None,
+            };
+            if healthy && failing.is_none() && start.elapsed() >= SETTLE {
                 return Ok(Health::Healthy);
             }
             if start.elapsed() > HEALTH_LIMIT {
-                return Ok(Health::Unhealthy(format!(
-                    "not healthy after {} minutes",
-                    HEALTH_LIMIT.as_secs() / 60
-                )));
+                let after = format!("not healthy after {} minutes", HEALTH_LIMIT.as_secs() / 60);
+                return Ok(Health::Unhealthy(match failing {
+                    Some(why) => format!("{after}: {why}"),
+                    None => after,
+                }));
             }
             thread::sleep(HEALTH_POLL);
         }

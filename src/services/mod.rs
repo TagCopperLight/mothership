@@ -1,5 +1,6 @@
 pub mod account;
 mod apply;
+mod check;
 mod compose;
 pub mod confirm;
 pub mod deploy;
@@ -15,6 +16,7 @@ pub mod state;
 pub mod version;
 
 pub use apply::{Action, problems, run};
+pub use check::Check;
 pub use port::{Network, Port, Published};
 
 use crate::{fleet::Fleet, secrets::Keys, system::host, util::walk};
@@ -57,6 +59,8 @@ pub struct Image {
     pub ports: Vec<Published>,
     #[serde(default)]
     pub callers: BTreeSet<String>,
+    #[serde(default)]
+    pub health: Option<Check>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -104,6 +108,9 @@ impl Image {
         }
         if self.recipe && self.repo.is_some() {
             bail!("{} comes either from a recipe or from a repo", self.image);
+        }
+        if let Some(health) = &self.health {
+            health.validate()?;
         }
         Ok(())
     }

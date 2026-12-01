@@ -46,7 +46,7 @@ flowchart LR
 
 Each service is a folder, `types/<type>/services/<name>/`:
 
-- `service.toml`: each container's image, pinned to a version and digest ([PROBE](PROBE.md)), its ports and the services that may call it;
+- `service.toml`: each container's image, pinned to a version and digest ([PROBE](PROBE.md)), its ports, the services that may call it and an optional health check;
 - `compose.yaml`: the containers as Docker Compose describes them, minus what `service.toml` owns (images, ports) and anything that would let a container escape its service (below);
 - config files, some of them templates that insert secrets;
 - `secrets/`: the service's encrypted secrets;
@@ -119,7 +119,7 @@ Scan reports containers no service describes, edited service files, images that 
 
 ### Updates and rollbacks
 
-An update stops the old version, copies the data aside (a snapshot) and starts the new version. It then watches the service for at least 30 seconds: a container that crashes or restarts fails the update, and the update succeeds once every health check passes, within 10 minutes. Once the update ends, apply deletes the snapshot. A service with bulky data that updates never change, such as a photo library, names the part to copy, usually its database. An update copies the parts either version names, so the rollback puts back whatever the old version counted on.
+An update stops the old version, copies the data aside (a snapshot) and starts the new version. It then watches the service for at least 30 seconds: a container that crashes or restarts fails the update, and the update succeeds once every health check passes, within 10 minutes. A health check comes from the image, or from `service.toml` for an image that ships none. Images built small often have no curl or shell, so mothership runs the `service.toml` check itself, as `services`, inside the container's network: it fetches a URL with the machine's curl, or runs a command from the machine. A start and a rollback watch the service the same way, each with the check of the version it runs. Once the update ends, apply deletes the snapshot. A service with bulky data that updates never change, such as a photo library, names the part to copy, usually its database. An update copies the parts either version names, so the rollback puts back whatever the old version counted on.
 
 If anything fails once the old version has stopped, the machine puts the service back exactly as it ran: versions, files and the snapshot.
 

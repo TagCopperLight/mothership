@@ -18,6 +18,7 @@ struct Fake {
     calls: RefCell<Vec<String>>,
     envs: RefCell<Vec<Vec<(String, String)>>>,
     health: RefCell<VecDeque<Health>>,
+    checks: RefCell<Vec<BTreeMap<String, Check>>>,
     snapshot_fails: bool,
     restore_fails: bool,
     registry: Option<String>,
@@ -73,7 +74,8 @@ impl Engine for Fake {
         self.log("down");
         Ok(())
     }
-    fn health(&self, _: &str) -> Result<Health> {
+    fn health(&self, _: &str, checks: &BTreeMap<String, Check>) -> Result<Health> {
+        self.checks.borrow_mut().push(checks.clone());
         Ok(self
             .health
             .borrow_mut()
@@ -153,12 +155,16 @@ impl World {
     }
 
     fn pin(&self, version: &str, digest: &str) -> Service {
+        self.pin_with(version, digest, "")
+    }
+
+    fn pin_with(&self, version: &str, digest: &str, extra: &str) -> Service {
         let dir = self.fleet.join("services/app");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("service.toml"),
             format!(
-                "[images.app]\nimage = \"app\"\nversion = \"{version}\"\ndigest = \"{digest}\"\n"
+                "[images.app]\nimage = \"app\"\nversion = \"{version}\"\ndigest = \"{digest}\"\n{extra}"
             ),
         )
         .unwrap();
@@ -305,6 +311,30 @@ fn an_update_snapshots_the_data_and_a_failed_one_rolls_back_for_good() {
     assert_eq!(outcome, Outcome::Blocked("images.app 1.0.2".into()));
     assert!(engine.calls().is_empty());
     assert_eq!(fourth.running, second.running);
+}
+
+#[test]
+fn each_version_is_watched_with_its_own_health_check() {
+    let mut world = World::new();
+    let engine = Fake::default();
+    let old = world.pin_with("1.0.0", A, "health = \"http://localhost/old\"\n");
+    let (first, _) = world.deploy(&engine, &old, None);
+    engine.checks.take();
+    engine
+        .health
+        .borrow_mut()
+        .push_back(Health::Unhealthy("app fails its health check".into()));
+    let new = world.pin_with("1.0.1", B, "health = [\"pg_isready\"]\n");
+    let (_, outcome) = world.deploy(&engine, &new, Some(&first));
+    assert!(matches!(outcome, Outcome::RolledBack(_)));
+    let checked = |check: Check| BTreeMap::from([("app".to_owned(), check)]);
+    assert_eq!(
+        engine.checks.take(),
+        [
+            checked(Check::Command(vec!["pg_isready".into()])),
+            checked(Check::Url("http://localhost/old".into())),
+        ]
+    );
 }
 
 #[test]
