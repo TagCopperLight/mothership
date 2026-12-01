@@ -5,6 +5,7 @@ pub mod confirm;
 pub mod deploy;
 pub mod docker;
 pub mod link;
+mod owner;
 mod port;
 pub mod recipe;
 pub mod registry;

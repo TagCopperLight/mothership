@@ -4,7 +4,7 @@ use std::{fs, process::Command};
 fn run(script: &str, data: &Path, snapshot: &Path, parts: &[&str]) -> bool {
     Command::new("sh")
         .arg("-euc")
-        .arg(format!("{PARTS}{script}"))
+        .arg(format!("{PARTS}{INSIDE}{script}"))
         .arg("sh")
         .arg(data)
         .arg(snapshot)
@@ -111,4 +111,43 @@ fn only_a_failed_exit_is_a_crash() {
         sick(&[container("exited", 1, 0)], &before).as_deref(),
         Some("app-web-1 stopped with code 1")
     );
+}
+
+fn give(data: &Path, args: &[&str]) -> bool {
+    Command::new("sh")
+        .arg("-euc")
+        .arg(format!("{INSIDE}{GIVE}"))
+        .arg("sh")
+        .arg(data)
+        .args(args)
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn giving_a_mount_creates_it_and_stays_inside_the_data() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let meta = fs::metadata(tmp.path()).unwrap();
+    let ids = format!("{}:{}", meta.uid(), meta.gid());
+    assert!(give(tmp.path(), &["db/rows", &ids]));
+    assert!(tmp.path().join("db/rows").is_dir());
+    assert!(!give(tmp.path(), &["../out", &ids]));
+    assert!(!tmp.path().parent().unwrap().join("out").exists());
+}
+
+#[test]
+fn a_file_comes_out_of_docker_cp_s_archive() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    fs::write(tmp.path().join("passwd"), "root:x:0:0::/root:/bin/sh\n").unwrap();
+    let archive = Command::new("tar")
+        .args(["--format=pax", "-C"])
+        .arg(tmp.path())
+        .args(["-cf", "-", "passwd"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(untar(&archive).unwrap(), b"root:x:0:0::/root:/bin/sh\n");
+    assert!(untar(&[0; 1024]).is_err());
 }

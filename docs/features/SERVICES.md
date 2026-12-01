@@ -98,6 +98,8 @@ A container gets its secrets in one of three ways:
 
 Each service keeps its data in `/srv/<name>/`, which mothership creates before the service first starts. When the folder is already there, such as data moved from another machine, mothership gives it and everything in it to `services`, without following links. No Docker command can touch it.
 
+A container that runs as a user other than root, through its image or `user:` in `compose.yaml`, can't write to a folder `services` owns. Before each start, mothership gives each folder such a container mounts from `/srv/<name>/` to the id that user has in rootless Docker, looking a user name up in the image's `/etc/passwd` and `/etc/group`. When the folder belongs to someone else, everything in it changes owner too. Two containers running as different users can't mount the same folder.
+
 Copying that folder while the service runs can give a broken copy. A database spreads each change over several files and writes them one after the other, so a copy taken in the middle holds half a change, and the database may refuse to open it. Two ways give a copy that works:
 
 - **Stop the service first.** Updates do this: the service is already stopped when its snapshot is taken (below).

@@ -1,4 +1,5 @@
 services:
   extra:
+    user: "1000:1000"
     volumes:
       - /srv/extra:/data
