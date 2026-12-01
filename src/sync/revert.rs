@@ -14,7 +14,10 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+const CHECK_LIMIT: Duration = Duration::from_secs(60);
 
 pub enum Revert {
     Machine(Machine),
@@ -345,10 +348,15 @@ fn change_etc(fleet: &Fleet, change: &Etc) -> Result<()> {
         Etc::Write(_) => {
             let rel = path.strip_prefix(file::ETC)?;
             let source = fleet.etc_source(rel);
+            let check = |new: &Path| match fleet.system.etc_checks.get(rel) {
+                Some(check) => run_check(check, new).context("the fleet's version fails its check"),
+                None => Ok(()),
+            };
             if fs::symlink_metadata(&source)?.is_symlink() {
-                file::link(path, &fs::read_link(&source)?)
+                file::link_checked(path, &fs::read_link(&source)?, check)
             } else {
-                file::write(path, &fleet.etc_contents(rel)?, fleet.etc_mode(rel)?.0)
+                let mode = fleet.etc_mode(rel)?.0;
+                file::write_checked(path, &fleet.etc_contents(rel)?, mode, check)
             }
         }
         Etc::Restore { archive, .. } => {
@@ -359,4 +367,22 @@ fn change_etc(fleet: &Fleet, change: &Etc) -> Result<()> {
         Etc::Delete(_) => Ok(fs::remove_file(path)?),
     };
     run().with_context(|| format!("changing {}", path.display()))
+}
+
+fn run_check(check: &[String], new: &Path) -> Result<()> {
+    let (program, args) = check
+        .split_first()
+        .expect("the fleet refuses a check without a command");
+    let args: Vec<&OsStr> = args
+        .iter()
+        .map(OsStr::new)
+        .chain([new.as_os_str()])
+        .collect();
+    cmd::output_within(
+        As::Root.command(program, &args),
+        program,
+        &args,
+        CHECK_LIMIT,
+    )?;
+    Ok(())
 }

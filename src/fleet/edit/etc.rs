@@ -110,8 +110,10 @@ pub fn remove(fleet: &Fleet, rel: &Path) -> Result<()> {
                 doc::remove(array, &rel);
             }
         }
-        if let Some(modes) = doc.get_mut("etc_modes").and_then(|m| m.as_table_like_mut()) {
-            modes.remove(&rel);
+        for table in ["etc_modes", "etc_checks"] {
+            if let Some(entries) = doc.get_mut(table).and_then(|t| t.as_table_like_mut()) {
+                entries.remove(&rel);
+            }
         }
         Ok(())
     })

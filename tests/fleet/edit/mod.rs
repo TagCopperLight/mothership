@@ -483,6 +483,17 @@ fn removing_from_etc_drops_the_folders_left_empty() {
 }
 
 #[test]
+fn removing_from_etc_drops_its_mode_and_check() {
+    let checkout = Checkout::new();
+    let system = checkout.fleet.system_path();
+    let kept =
+        "[etc_modes]\n\"grub.d/dual\" = \"600\"\n[etc_checks]\n\"grub.d/dual\" = [\"true\"]\n";
+    fs::write(&system, format!("{SYSTEM}\n[etc_modes]\n\"battery.conf\" = \"600\"\n\"grub.d/dual\" = \"600\"\n[etc_checks]\n\"battery.conf\" = [\"true\"]\n\"grub.d/dual\" = [\"true\"]\n")).unwrap();
+    etc::remove(&checkout.fleet, Path::new("battery.conf")).unwrap();
+    assert!(checkout.system().ends_with(kept));
+}
+
+#[test]
 fn removing_a_blocks_file_drops_it_from_the_block() {
     let checkout = Checkout::new();
     etc::remove(&checkout.fleet, Path::new("battery.conf")).unwrap();
