@@ -12,7 +12,7 @@ Error: mothership reads every user's home: run it with sudo
 [exit 1]
 $ mothership --help | head -2
 usage: sudo mothership <command>
-  scan                          show what differs from the fleet
+  scan [--json]                 show what differs from the fleet
 $ mothership scna
 Error: mothership has no command scna: `mothership --help` lists them
 [exit 1]
