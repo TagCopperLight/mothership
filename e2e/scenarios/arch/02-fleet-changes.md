@@ -18,7 +18,7 @@ Meanwhile the fleet changes:
 
 - It lists `epsilon` and `zeta`, and drops `alpha`. `epsilon` needs `alpha`, and `zeta` comes
   from the AUR.
-- It changes `/etc/fleet.conf` and adds `/etc/new.conf`.
+- It changes `/etc/fleet.conf` and adds `/etc/new.conf`, which `reader.service` reads.
 - It moves the login shell to `/usr/bin/bash` and adds the `video` group.
 
 ```console
@@ -26,6 +26,7 @@ $ cd /var/lib/mothership/fleet &&
 > sed -i 's/^  "alpha",$/  "epsilon",\n  "zeta",/' types/workstation/system.toml &&
 > printf 'managed = yes\nlevel = 2\n' > types/workstation/etc/fleet.conf &&
 > printf 'new = yes\n' > types/workstation/etc/new.conf &&
+> printf '\n[etc_readers]\n"new.conf" = ["reader.service"]\n' >> types/workstation/system.toml &&
 > sed -i 's|^shell = .*|shell = "/usr/bin/bash"|; s|^groups = .*|groups = ["wheel", "video"]|' types/workstation/users/me/user.toml &&
 > echo y | sudo mothership commit "Change the workstation" >/dev/null
 ```
@@ -53,6 +54,13 @@ Left alone, since they were edited on this machine:
 3 changed on this machine, for sudo mothership review
 Apply [y/N]? y
 ...
+```
+
+Apply restarted the service reading `/etc/new.conf`, if it was running.
+
+```console
+$ grep try-restart /var/log/systemctl.log
+try-restart -- reader.service
 ```
 
 `alpha` stays, as a dependency, because `epsilon` needs it. `gamma` stays removed and `beta`

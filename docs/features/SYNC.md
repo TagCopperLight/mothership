@@ -32,7 +32,7 @@ Each machine runs the mothership service as root, since installing packages need
 
 Apply fetches the fleet, checks the new commits' signatures ([TRUST](TRUST.md)), and moves the machine's `main` forward. When the machine's `main` and the remote's have split, it stops and says so. Without a network, apply and scan work from the last fleet the machine fetched.
 
-It then brings the fleet's changes since its last apply: it installs what the fleet added, writes the files it changed, and removes what it dropped. Everything else stays as it is, so a package removed by hand stays removed, and shows under "Changed on this machine" until review settles it. The first apply brings everything. It doesn't upgrade packages: a type that wants automatic upgrades sets up its distribution's own tool for that.
+It then brings the fleet's changes since its last apply: it installs what the fleet added, writes the files it changed, and removes what it dropped. Everything else stays as it is, so a package removed by hand stays removed, and shows under "Changed on this machine" until review settles it. The first apply brings everything. When it changes a file in `/etc`, it restarts the running units the type names as that file's readers, so they load the new version. It doesn't upgrade packages: a type that wants automatic upgrades sets up its distribution's own tool for that.
 
 A file edited on the machine and changed in the fleet is left alone, since apply can't tell which version is right. Review settles it, and the mothership service writes it to the journal, where psst's snitch reports it.
 

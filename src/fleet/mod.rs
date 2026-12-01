@@ -7,6 +7,7 @@ use crate::{
     sync::kind::Level,
     system::hardware::{self, Hardware},
     system::user::{self, User},
+    util::file,
     util::style,
     util::walk,
 };
@@ -418,6 +419,22 @@ impl Repo {
             meta.permissions().mode() & 0o111 != 0,
             storage,
         ))
+    }
+
+    pub fn readers(&self, changed: &[&Path]) -> Vec<&str> {
+        let readers: BTreeSet<&str> = self
+            .system
+            .etc_readers
+            .iter()
+            .filter(|(read, _)| {
+                let read = Path::new(file::ETC).join(read);
+                changed
+                    .iter()
+                    .any(|path| path.starts_with(&read) || read.starts_with(path))
+            })
+            .flat_map(|(_, units)| units.iter().map(String::as_str))
+            .collect();
+        readers.into_iter().collect()
     }
 
     pub fn packages(&self) -> BTreeSet<String> {

@@ -210,3 +210,30 @@ fn a_stray_file_among_the_users_stops_the_fleet() {
         "README.md isn't a folder: users/ holds one folder per user",
     );
 }
+
+#[test]
+fn readers_are_the_units_reading_a_changed_file_or_folder() {
+    let dir = checkout(
+        r#"
+[etc_readers]
+"ssh/sshd_config.d" = ["sshd.service"]
+"locale.conf" = ["sshd.service", "getty@tty1.service"]
+"hosts" = ["dns.service"]
+"#,
+    );
+    let fleet = load(&dir, &[], &Hardware::default()).unwrap();
+    let readers = |paths: &[&str]| {
+        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+        fleet
+            .readers(&paths)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        readers(&["/etc/ssh/sshd_config.d/10-port.conf", "/etc/locale.conf"]),
+        ["getty@tty1.service", "sshd.service"]
+    );
+    assert_eq!(readers(&["/etc/ssh"]), ["sshd.service"]);
+    assert!(readers(&["/etc/ssh/sshd_config", "/etc/hostname"]).is_empty());
+}
