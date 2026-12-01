@@ -129,7 +129,7 @@ fn trusting_a_machine_opens_every_secret_its_keys_read_to_it() {
         written.get("desktop").unwrap().keys.age,
         Some(public(&desktop))
     );
-    let sealed = fleet.etc_dir().join("wifi.conf.age");
+    let sealed = fleet.type_dir.join("etc").join("wifi.conf.age");
     assert_eq!(keys(&desktop).decrypt(&sealed).unwrap(), b"psk=1");
 }
 
@@ -146,7 +146,7 @@ fn retire_drops_a_machine_without_opening_the_secrets() {
         ],
         &[("wifi.conf.age", b"psk=1", &[&laptop, &desktop])],
     );
-    let sealed = fleet.etc_dir().join("wifi.conf.age");
+    let sealed = fleet.type_dir.join("etc").join("wifi.conf.age");
     let before = fs::read(&sealed).unwrap();
     retire_host(&fleet, "laptop").unwrap();
     assert!(!machines::path(dir.path(), "laptop").exists());
@@ -167,7 +167,7 @@ fn a_secret_this_machine_can_not_open_stops_trust_before_any_write() {
             ("b.conf.age", b"b", &[&stranger]),
         ],
     );
-    let before = |name: &str| fs::read(fleet.etc_dir().join(name)).unwrap();
+    let before = |name: &str| fs::read(fleet.type_dir.join("etc").join(name)).unwrap();
     let a = before("a.conf.age");
     let other = make_key(&dir.path().join("other.txt")).unwrap();
     let error = trust(
@@ -400,7 +400,7 @@ fn a_new_recovery_key_opens_every_secret_and_the_old_one_none() {
     .unwrap();
     drop(fleet);
     let fleet = Fleet::of(repo, &crate::support::current_user());
-    let file = fleet.etc_dir().join("wifi.conf.age");
+    let file = fleet.type_dir.join("etc").join("wifi.conf.age");
 
     reseal_everything(&fleet, &keys(&old), &mut Prompt::answering("")).unwrap();
     assert!(opens(&new, &file));

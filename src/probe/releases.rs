@@ -3,7 +3,7 @@ use super::{
     state::State,
 };
 use crate::{
-    fleet::{SYSTEM_TOML, TYPES, git::Git},
+    fleet::{LAYERS, SYSTEM_TOML, TYPES, git::Git},
     release::{self, Get, Release},
     services::version::Version,
 };
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 const API: &str = "https://api.github.com/repos";
 
 pub struct Watched {
-    pub type_name: String,
+    pub folder: String,
     pub name: String,
     pub release: Release,
     pub mine: bool,
@@ -22,21 +22,21 @@ pub struct Watched {
 
 impl Watched {
     pub fn key(&self) -> String {
-        key(&self.type_name, &self.name)
+        key(&self.folder, &self.name)
     }
 
     pub fn path(&self) -> String {
-        format!("{TYPES}/{}/{SYSTEM_TOML}", self.type_name)
+        format!("{}/{SYSTEM_TOML}", self.folder)
     }
 }
 
-pub fn key(type_name: &str, name: &str) -> String {
-    format!("release {type_name}/{name}")
+pub fn key(folder: &str, name: &str) -> String {
+    format!("release {folder}/{name}")
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Update {
-    pub type_name: String,
+    pub folder: String,
     pub name: String,
     pub from: String,
     pub to: String,
@@ -45,16 +45,14 @@ pub struct Update {
 
 pub fn watched(git: &Git, commit: &str, owner: Option<&str>) -> Result<Vec<Watched>> {
     let mut watched = Vec::new();
-    for path in git.files(commit, TYPES)? {
+    for path in [git.files(commit, TYPES)?, git.files(commit, LAYERS)?].concat() {
         if !release::is_system_toml(&path) {
             continue;
         }
-        let type_name = path
-            .iter()
-            .nth(1)
-            .and_then(|part| part.to_str())
-            .context("a type's name is UTF-8")?;
-        let path = path.to_str().context("a type's path is UTF-8")?;
+        let path = path.to_str().context("a system.toml's path is UTF-8")?;
+        let folder = path
+            .strip_suffix(&format!("/{SYSTEM_TOML}"))
+            .expect("is_system_toml");
         let text = git.blob(commit, path)?.context("ls-tree listed it")?;
         let releases = release::parse(&text).with_context(|| format!("parsing {path}"))?;
         for (name, release) in releases {
@@ -65,7 +63,7 @@ pub fn watched(git: &Git, commit: &str, owner: Option<&str>) -> Result<Vec<Watch
                     .is_some_and(|(theirs, _)| theirs.eq_ignore_ascii_case(owner))
             });
             watched.push(Watched {
-                type_name: type_name.to_owned(),
+                folder: folder.to_owned(),
                 name,
                 release,
                 mine,
@@ -174,7 +172,7 @@ fn watch(
         }
         if ripe {
             found.updates.push(Update {
-                type_name: item.type_name.clone(),
+                folder: item.folder.clone(),
                 name: item.name.clone(),
                 from: release.version.clone(),
                 to: version,

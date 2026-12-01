@@ -1,9 +1,10 @@
 use super::machines::{self, Machines};
 use crate::{package::aur, secrets::Storage, system::hardware::Detect, util::file};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
     collections::BTreeMap,
+    fmt::Debug,
     fs,
     path::{Path, PathBuf},
 };
@@ -12,6 +13,7 @@ use strum::{EnumIter, IntoStaticStr};
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct System {
+    pub include: Vec<String>,
     pub packages: Vec<String>,
     pub built_packages: Vec<String>,
     pub aur_helper: Option<aur::Helper>,
@@ -22,6 +24,40 @@ pub struct System {
     pub etc_checks: BTreeMap<PathBuf, Vec<String>>,
     pub(super) hardware: BTreeMap<String, Block>,
     pub(super) options: BTreeMap<String, Block>,
+}
+
+impl System {
+    pub(super) fn absorb(&mut self, layer: System, name: &str) -> Result<()> {
+        self.packages.extend(layer.packages);
+        self.built_packages.extend(layer.built_packages);
+        self.services.extend(layer.services);
+        merge(&mut self.releases, layer.releases, "releases", name)?;
+        merge(&mut self.etc_modes, layer.etc_modes, "etc_modes", name)?;
+        merge(
+            &mut self.etc_readers,
+            layer.etc_readers,
+            "etc_readers",
+            name,
+        )?;
+        merge(&mut self.etc_checks, layer.etc_checks, "etc_checks", name)
+    }
+}
+
+fn merge<K: Ord + Debug, V>(
+    into: &mut BTreeMap<K, V>,
+    from: BTreeMap<K, V>,
+    table: &str,
+    layer: &str,
+) -> Result<()> {
+    for (key, value) in from {
+        if into.contains_key(&key) {
+            bail!(
+                "the {layer} layer sets [{table}] {key:?}, which the type or another layer sets too"
+            );
+        }
+        into.insert(key, value);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Default, Clone)]

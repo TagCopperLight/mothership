@@ -19,6 +19,9 @@ fleet/
 ├── machines/<host>.toml   each machine: its type, options and public keys (below)
 ├── shared/                files several homes link
 │   └── .secrets/          secrets several homes or types link (SECRETS)
+├── layers/<layer>/        system files several types include
+│   ├── system.toml        packages, system services, releases
+│   └── etc/               files for /etc, in clear only
 └── types/<type>/
     ├── system.toml        packages, system services, releases, options
     ├── etc/               files for /etc, encrypted ones as .age
@@ -40,6 +43,12 @@ types/<type>/users/<name>/
 ### Types and options
 
 A type holds everything its machines share, down to the tools users install outside the package manager. Each machine's file in `machines/` names its type and options, and the machine itself stores only its name, in `/etc/mothership/machine.toml`. While a new machine waits for `trust`, its `machine.toml` also holds the type and options install chose, and `trust` writes them into its file. An option is a choice that differs between machines of one type, such as adding Windows to the boot menu.
+
+### Layers
+
+Types often need the same system files, such as a Debian base or the files of a program several kinds of machine run. A layer holds them once, and a type pulls it in with `include = ["debian-base"]` in its `system.toml`. A layer has its own `system.toml`, with packages, services, releases and the settings of its `/etc` files, and an `etc/` folder. Mothership adds them to the type's as if the type held them, and refuses a type whose layers hold a file, a release or an `/etc` setting the type or another layer holds too, so a machine never depends on which one wins.
+
+A layer holds no hardware, options or users, which describe one kind of machine. It holds no secret either: an encrypted file opens for the roots of the types that read it, which a layer can't name. A secret stays in each type, linking a shared one when several types need it. Review writes a changed `/etc` file back where it comes from, so a change to a layer's file reaches every type that includes it, and a signer limited to its type can't sign it.
 
 ### Machines
 

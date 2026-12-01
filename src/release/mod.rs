@@ -2,7 +2,7 @@ pub mod apply;
 pub mod state;
 
 use crate::{
-    fleet::{self, SYSTEM_TOML, TYPES},
+    fleet::{self, LAYERS, SYSTEM_TOML, TYPES},
     services::version::{self, Version},
     trust::update,
     util::hash,
@@ -126,7 +126,7 @@ pub fn fetch(get: Get, url: &str, sha256: &str) -> Result<Vec<u8>> {
 
 pub fn is_system_toml(path: &Path) -> bool {
     let parts: Vec<_> = path.iter().collect();
-    matches!(parts[..], [types, _, file] if types == TYPES && file == SYSTEM_TOML)
+    matches!(parts[..], [root, _, file] if (root == TYPES || root == LAYERS) && file == SYSTEM_TOML)
 }
 
 #[derive(Deserialize, Default)]

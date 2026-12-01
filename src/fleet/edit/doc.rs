@@ -11,40 +11,48 @@ use std::{
 };
 use toml_edit::{Array, DocumentMut, InlineTable, Value, value};
 
-pub fn file(fleet: &Fleet, member: Option<&Member>, key: Key) -> Result<(PathBuf, Vec<Table>)> {
+fn files(fleet: &Fleet, member: Option<&Member>, key: Key) -> Result<Vec<(PathBuf, Vec<Table>)>> {
     match (key.level(), member) {
         (Level::Machine, _) => {
             let tables = [vec![Table::Top], fleet.blocks.clone()].concat();
-            Ok((fleet.system_path(), tables))
+            let layers = fleet.layer_paths().map(|path| (path, vec![Table::Top]));
+            Ok([(fleet.system_path(), tables)]
+                .into_iter()
+                .chain(layers)
+                .collect())
         }
-        (Level::User, Some(member)) => Ok((member.path(), vec![Table::Top])),
+        (Level::User, Some(member)) => Ok(vec![(member.path(), vec![Table::Top])]),
         (Level::User, None) => bail!("`{}` belongs to a user", key.dotted()),
     }
 }
 
 pub fn undeclare(fleet: &Fleet, member: Option<&Member>, keys: &[Key], name: &str) -> Result<()> {
-    let (path, tables) = file(fleet, member, keys[0])?;
-    edit_toml(&path, |doc| {
-        let mut found = false;
-        for table in &tables {
-            for key in keys {
-                let (parent, last) = key.path();
-                let path: Vec<&str> = parent.into_iter().chain([last]).collect();
-                if let Some(array) = find_array(doc, table, &path) {
-                    found |= remove(array, name);
+    let files = files(fleet, member, keys[0])?;
+    let mut found = false;
+    for (path, tables) in &files {
+        edit_toml(path, |doc| {
+            for table in tables {
+                for key in keys {
+                    let (parent, last) = key.path();
+                    let path: Vec<&str> = parent.into_iter().chain([last]).collect();
+                    if let Some(array) = find_array(doc, table, &path) {
+                        found |= remove(array, name);
+                    }
                 }
             }
-        }
-        if !found {
-            let keys: Vec<String> = keys.iter().map(|k| format!("`{}`", k.dotted())).collect();
-            bail!(
-                "{name} is in no {} of {}",
-                keys.join(" or "),
-                path.display()
-            );
-        }
-        Ok(())
-    })
+            Ok(())
+        })?;
+    }
+    if !found {
+        let keys: Vec<String> = keys.iter().map(|k| format!("`{}`", k.dotted())).collect();
+        let paths: Vec<String> = files.iter().map(|(p, _)| p.display().to_string()).collect();
+        bail!(
+            "{name} is in no {} of {}",
+            keys.join(" or "),
+            paths.join(" or ")
+        );
+    }
+    Ok(())
 }
 
 pub fn declare(
@@ -54,7 +62,7 @@ pub fn declare(
     name: &str,
     entry: Value,
 ) -> Result<()> {
-    let (path, _) = file(fleet, member, key)?;
+    let (path, _) = files(fleet, member, key)?.remove(0);
     edit_toml(&path, |doc| {
         let array = array(doc, key)?;
         if let Some(old) = array.iter_mut().find(|v| names(v, name)) {
@@ -82,12 +90,16 @@ pub fn tool_entry(tool: &Tool) -> Value {
 }
 
 pub fn edit_toml(path: &Path, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
-    let mut doc: DocumentMut = fs::read_to_string(path)
-        .with_context(|| format!("reading {}", path.display()))?
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut doc: DocumentMut = text
         .parse()
         .with_context(|| format!("parsing {}", path.display()))?;
     change(&mut doc)?;
-    file::write(path, doc.to_string().as_bytes(), FILE_MODE)
+    let changed = doc.to_string();
+    match changed == text {
+        true => Ok(()),
+        false => file::write(path, changed.as_bytes(), FILE_MODE),
+    }
 }
 
 pub fn array(doc: &mut DocumentMut, key: Key) -> Result<&mut Array> {
