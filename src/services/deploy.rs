@@ -3,6 +3,7 @@ use super::{
     confirm::Unconfirmed,
     docker::{Engine, Health, Project},
     link,
+    owner::{self, Owners},
     port::{self, Bound},
     state::{Deployed, Pins, Problem, State, Step, Update, Waiting},
 };
@@ -470,7 +471,7 @@ pub fn deploy(
         dir: dir.clone(),
         env: env(wanted.rendered),
     };
-    let (files, data) = match prepare(engine, places, wanted, &entry, &project) {
+    let (files, data, owners) = match prepare(engine, places, wanted, &entry, &project) {
         Ok(prepared) => prepared,
         Err(e) if update => {
             put_back(&dir, &previous)?;
@@ -487,6 +488,9 @@ pub fn deploy(
             engine.snapshot(name, &data, &update.parts)?;
             update.step = Step::Snapshotted;
             save(&entry)?;
+        }
+        if !owners.is_empty() {
+            engine.give(&data, &owners)?;
         }
         join_links(engine, places, name)?;
         style::step(&format!("Starting {name}"));
@@ -631,7 +635,7 @@ fn prepare(
     wanted: &Wanted,
     entry: &Deployed,
     project: &Project,
-) -> Result<(BTreeMap<PathBuf, String>, PathBuf)> {
+) -> Result<(BTreeMap<PathBuf, String>, PathBuf, Owners)> {
     let service = wanted.service;
     let files = write_files(places, wanted, entry)?;
     let images = write_override(places, service, &service.pins(), Stage::Checked)?;
@@ -646,7 +650,14 @@ fn prepare(
     write_override(places, service, &service.pins(), Stage::Published(&checked))?;
     style::step(&format!("Pulling {}'s images", service.name));
     engine.pull(project)?;
-    Ok((files, data))
+    let owners = owner::wanted(
+        &checked,
+        &data,
+        |image| engine.image_user(image),
+        |image, path| engine.image_file(image, path),
+    )
+    .with_context(shown)?;
+    Ok((files, data, owners))
 }
 
 fn keep_copy(dir: &Path, copy: &Path) -> Result<()> {

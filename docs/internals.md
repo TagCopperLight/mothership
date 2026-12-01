@@ -48,6 +48,7 @@
 - `docker compose config` reads the files `include`, `extends`, `env_file` and `label_file` name, and drops all but `label_file` from what it prints. Debian 13's Compose has no `--no-env-resolution` to keep it from reading `env_file`.
 - Debian ships `dockerd-rootless.sh` in `/usr/share/docker.io/contrib/`, outside `PATH`.
 - Inside a rootless container, a host file owned by root shows as `nobody`, and the `services` group shows as root's group. A service's folder is `root:services 750`, so its files can stay readable by everyone inside it.
-- Files that containers create in `/srv/<name>/` belong to subordinate ids, which `services` itself can't read. The snapshot runs `cp` inside rootless Docker's user namespace (`nsenter -U -m -t` the daemon's pid).
+- Files that containers create in `/srv/<name>/` belong to subordinate ids, which `services` itself can't read. The snapshot runs `cp` inside rootless Docker's user namespace (`nsenter -U -m -t` the daemon's pid), and so does the `chown` that gives a mounted folder to a container's user, with the container's own ids.
+- `docker cp <container>:<path> -` prints a tar archive, so reading an image's `/etc/passwd` means creating a container that never starts and untarring the one file.
 - `ssh` refuses to run for a user without a name, and systemd's temporary users get one only through nss-systemd.
 - systemd hands a credential to a temporary user as a file that user owns, not root.

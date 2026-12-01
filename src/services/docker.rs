@@ -1,4 +1,4 @@
-use super::{Image, Pin, account, link, registry};
+use super::{Image, Pin, account, link, owner::Owners, registry};
 use crate::{
     system::user::User,
     util::cmd::{self, As},
@@ -45,6 +45,9 @@ pub trait Engine {
     fn snapshot(&self, name: &str, data: &Path, parts: &[PathBuf]) -> Result<()>;
     fn restore(&self, name: &str, data: &Path, parts: &[PathBuf]) -> Result<()>;
     fn drop_snapshot(&self, name: &str) -> Result<()>;
+    fn image_user(&self, reference: &str) -> Result<String>;
+    fn image_file(&self, reference: &str, path: &str) -> Result<String>;
+    fn give(&self, data: &Path, owners: &Owners) -> Result<()>;
     fn confirm(&self, service: &str, image: &Image, pin: &Pin) -> Result<Option<String>>;
     fn link(&self, network: &str) -> Result<()>;
 }
@@ -302,13 +305,16 @@ impl Engine for Docker {
 
     fn snapshot(&self, name: &str, data: &Path, parts: &[PathBuf]) -> Result<()> {
         let to = account::snapshot(&self.user, name);
-        self.in_namespace(&format!("{PARTS}{SNAPSHOT}"), &with_parts(data, &to, parts))
+        self.in_namespace(
+            &format!("{PARTS}{INSIDE}{SNAPSHOT}"),
+            &with_parts(data, &to, parts),
+        )
     }
 
     fn restore(&self, name: &str, data: &Path, parts: &[PathBuf]) -> Result<()> {
         let from = account::snapshot(&self.user, name);
         self.in_namespace(
-            &format!("{PARTS}{RESTORE}"),
+            &format!("{PARTS}{INSIDE}{RESTORE}"),
             &with_parts(data, &from, parts),
         )
     }
@@ -316,6 +322,46 @@ impl Engine for Docker {
     fn drop_snapshot(&self, name: &str) -> Result<()> {
         let snapshot = account::snapshot(&self.user, name);
         self.in_namespace(DROP_SNAPSHOT, &[&snapshot])
+    }
+
+    fn image_user(&self, reference: &str) -> Result<String> {
+        let out = self.query(&[
+            "image",
+            "inspect",
+            "--format",
+            "{{.Config.User}}",
+            reference,
+        ])?;
+        Ok(String::from_utf8(out)?.trim().to_owned())
+    }
+
+    fn image_file(&self, reference: &str, path: &str) -> Result<String> {
+        let created = [
+            "create",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--entrypoint",
+            "none",
+            "--",
+            reference,
+        ];
+        let id = String::from_utf8(self.query(&created)?)?.trim().to_owned();
+        let copied = self.query(&["cp", "--follow-link", &format!("{id}:{path}"), "-"]);
+        self.remove_container(&id)?;
+        let text = String::from_utf8(untar(&copied?)?)
+            .with_context(|| format!("{path} in {reference} isn't text"))?;
+        Ok(text)
+    }
+
+    fn give(&self, data: &Path, owners: &Owners) -> Result<()> {
+        let ids: Vec<PathBuf> = owners.values().map(|o| o.to_string().into()).collect();
+        let mut args = vec![data];
+        for ((mount, _), ids) in owners.iter().zip(&ids) {
+            args.extend([mount.as_path(), ids.as_path()]);
+        }
+        self.in_namespace(&format!("{INSIDE}{GIVE}"), &args)
     }
 
     fn confirm(&self, service: &str, image: &Image, pin: &Pin) -> Result<Option<String>> {
@@ -334,12 +380,22 @@ impl Engine for Docker {
     }
 }
 
-const PARTS: &str = r#"d=$1 s=$2; shift 2; [ $# -gt 0 ] || set -- .
-inside() {
+const INSIDE: &str = r#"inside() {
   b=$(realpath -m -- "$1")
   case "$(realpath -m -- "$1/$2")" in "$b" | "$b"/*) ;; *) echo "$1/$2 leads out of $1" >&2; exit 1 ;; esac
 }
 "#;
+
+const PARTS: &str = r#"d=$1 s=$2; shift 2; [ $# -gt 0 ] || set -- .
+"#;
+
+const GIVE: &str = r#"d=$1; shift
+while [ $# -gt 0 ]; do
+  inside "$d" "$1"
+  [ -e "$d/$1" ] || mkdir -p -- "$d/$1"
+  [ "$(stat -L -c %u:%g -- "$d/$1")" = "$2" ] || chown -R -H -- "$2" "$d/$1"
+  shift 2
+done"#;
 
 const SNAPSHOT: &str = r#"rm -rf "$s.new"; mkdir -p "$s.new"
 for p; do
@@ -355,6 +411,25 @@ const RESTORE: &str = r#"for p; do
   if [ "$p" = . ]; then find "$d" -mindepth 1 -delete; else rm -rf "$d/$p"; fi
   if [ -e "$s/$p" ]; then mkdir -p "$d/$(dirname "$p")"; cp -a "$s/$p" "$d/$(dirname "$p")/"; fi
 done"#;
+
+fn untar(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut rest = bytes;
+    while rest.len() >= 512 && rest[..512].iter().any(|&b| b != 0) {
+        let (header, after) = rest.split_at(512);
+        let size =
+            std::str::from_utf8(&header[124..136])?.trim_matches(|c: char| c == '\0' || c == ' ');
+        let size =
+            usize::from_str_radix(size, 8).context("reading a size in docker cp's archive")?;
+        let body = after
+            .get(..size)
+            .context("docker cp's archive ends inside a file")?;
+        if matches!(header[156], b'0' | 0) {
+            return Ok(body.to_vec());
+        }
+        rest = after.get(size.div_ceil(512) * 512..).unwrap_or_default();
+    }
+    bail!("docker cp's archive holds no file")
+}
 
 fn with_parts<'a>(data: &'a Path, snapshot: &'a Path, parts: &'a [PathBuf]) -> Vec<&'a Path> {
     [data, snapshot]

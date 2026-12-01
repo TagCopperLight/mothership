@@ -21,6 +21,9 @@ struct Fake {
     snapshot_fails: bool,
     restore_fails: bool,
     registry: Option<String>,
+    app: serde_json::Value,
+    image_user: String,
+    image_files: BTreeMap<String, String>,
 }
 
 impl Fake {
@@ -40,6 +43,9 @@ impl Engine for Fake {
         let mut config: serde_json::Value = serde_json::from_str(&text)?;
         for service in config["services"].as_object_mut().unwrap().values_mut() {
             service["networks"] = serde_json::json!({ "default": null });
+        }
+        for (key, value) in self.app.as_object().into_iter().flatten() {
+            config["services"]["app"][key] = value.clone();
         }
         Ok(config)
     }
@@ -90,6 +96,19 @@ impl Engine for Fake {
     }
     fn drop_snapshot(&self, _: &str) -> Result<()> {
         self.log("drop snapshot");
+        Ok(())
+    }
+    fn image_user(&self, _: &str) -> Result<String> {
+        Ok(self.image_user.clone())
+    }
+    fn image_file(&self, _: &str, path: &str) -> Result<String> {
+        self.log(format!("read {path}"));
+        Ok(self.image_files[path].clone())
+    }
+    fn give(&self, _: &Path, owners: &crate::services::owner::Owners) -> Result<()> {
+        for (mount, owner) in owners {
+            self.log(format!("give {} {owner}", mount.display()));
+        }
         Ok(())
     }
     fn link(&self, network: &str) -> Result<()> {
@@ -637,4 +656,42 @@ fn a_link_puts_the_reached_container_and_its_caller_container_on_one_network() {
     let failed = crate::services::start::services(&engine, &world.places, &state, None, &|_| true);
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(engine.calls(), [format!("link {network}"), "start".into()]);
+}
+
+#[test]
+fn the_data_a_non_root_image_mounts_goes_to_its_user() {
+    let mut world = World::new();
+    let data = world.places.data("app");
+    let engine = Fake {
+        app: serde_json::json!({ "volumes": [
+            { "type": "bind", "source": data.join("db"), "target": "/db" },
+            { "type": "bind", "source": world.places.project("app").join("app.conf"), "target": "/app.conf" },
+        ]}),
+        image_user: "node".into(),
+        image_files: BTreeMap::from([(
+            "/etc/passwd".into(),
+            "root:x:0:0::/root:/bin/sh\nnode:x:1000:1001::/home/node:/bin/sh\n".into(),
+        )]),
+        ..Fake::default()
+    };
+    let (first, outcome) = world.deploy(&engine, &world.pin("1.0.0", A), None);
+    assert_eq!(outcome, Outcome::Started);
+    assert_eq!(
+        engine.calls(),
+        [
+            "config",
+            "pull",
+            "read /etc/passwd",
+            "give db 1000:1001",
+            "up app:1.0.0"
+        ]
+    );
+
+    world.deploy(&engine, &world.pin("1.0.1", B), Some(&first));
+    let calls = engine.calls();
+    let at = |call: &str| calls.iter().position(|c| c == call).unwrap();
+    assert!(
+        at("snapshot") < at("give db 1000:1001") && at("give db 1000:1001") < at("up app:1.0.1"),
+        "an update gives the data once the old version stopped: {calls:?}"
+    );
 }
