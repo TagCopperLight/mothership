@@ -88,11 +88,15 @@ impl Preview {
         }
     }
 
-    pub fn show(&self, seen: &Seen, color: bool) {
-        let lines = match self.render(seen) {
+    pub fn lines(&self, seen: &Seen) -> Vec<String> {
+        match self.render(seen) {
             Ok(lines) => lines,
             Err(e) => vec![format!("can't show it: {e:#}")],
-        };
+        }
+    }
+
+    pub fn show(&self, seen: &Seen, color: bool) {
+        let lines = self.lines(seen);
         let style = Style {
             terminal: false,
             color: color && self.is_diff(),

@@ -40,3 +40,11 @@ fn a_key_answers_with_its_value_and_other_keys_ask_again() {
     assert_eq!(prompt.ask("›", &keys).unwrap(), Some(2));
     assert_eq!(prompt.ask("›", &keys).unwrap(), None);
 }
+
+#[test]
+fn yes_confirms_everything_and_refuses_what_needs_typing() {
+    let mut prompt = Prompt::yes();
+    assert!(prompt.confirm("Go on").unwrap());
+    assert!(prompt.ask("›", &[('a', 1)]).is_err());
+    assert!(prompt.hidden("Recovery key:").is_err());
+}

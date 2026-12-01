@@ -3,8 +3,12 @@ use anyhow::Result;
 use std::path::Path;
 
 const COMMANDS: [(&str, &str, &str); 10] = [
-    ("scan", "", "show what differs from the fleet"),
-    ("review", "", "go through this machine's changes"),
+    ("scan", " [--json]", "show what differs from the fleet"),
+    (
+        "review",
+        " [--answers <file>]",
+        "go through this machine's changes",
+    ),
     ("apply", "", "bring in the fleet's changes"),
     (
         "commit",

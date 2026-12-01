@@ -1,7 +1,7 @@
 use super::Report;
 use crate::{
     fleet::Fleet,
-    sync::item::{Item, Secret, Section},
+    sync::item::{Item, Section},
     sync::kind::Kind,
     util::style::{self, Paint, Style},
 };
@@ -149,7 +149,7 @@ pub fn line(item: &Item, style: Style, columns: Columns) -> String {
         _ => paint,
     };
     let mut extras = Vec::new();
-    if matches!(item.secret, Secret::Guessed | Secret::Token | Secret::Fleet) {
+    if item.shows_secret() {
         extras.push(style.paint("secret", &[Paint::Magenta, Paint::Bold]));
     }
     if !item.note.is_empty() {

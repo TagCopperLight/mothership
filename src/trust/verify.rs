@@ -9,7 +9,7 @@ use ssh_key::PrivateKey;
 
 const PLAIN: &str = "100644";
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Refused {
     pub commit: String,
     pub author: String,

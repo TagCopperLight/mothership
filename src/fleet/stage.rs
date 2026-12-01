@@ -225,6 +225,10 @@ impl Stage {
         Ok(signers.into_iter().find(|s| &s.key == key.public_key()))
     }
 
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     pub fn keep_if_signable(&mut self, signer: Option<&Signer>) -> Result<Option<String>> {
         let tree = self.tree()?;
         if tree == self.kept {
