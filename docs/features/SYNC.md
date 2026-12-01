@@ -34,6 +34,8 @@ flowchart LR
 
 When another mothership command holds the lock, such as a review, the timer waits for the next minute. The service answers yes to every question apply asks, and writes what it did and why it failed to the journal. With `manual`, apply removes the service and the timer, and nothing runs until someone runs `sudo mothership apply`.
 
+An apply that changes something writes one line to the journal, even when run by hand, with the topic `apply` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)), so a follower hears about a machine changing on its own. The line lists everything the run changed, such as "Updated mothership to 2.1.0; wrote 3 /etc files; installed psst. For tag: wrote 2 files". It doesn't reach the terminal, which showed the changes before they were applied.
+
 Apply fetches the fleet, checks the new commits' signatures ([TRUST](TRUST.md)), and moves the machine's `main` forward. When the machine's `main` and the remote's have split, it stops and says so. Without a network, apply and scan work from the last fleet the machine fetched.
 
 It then brings the fleet's changes since its last apply: it installs what the fleet added, writes the files it changed, and removes what it dropped. Everything else stays as it is, so a package removed by hand stays removed, and shows under "Changed on this machine" until review settles it. The first apply brings everything. When it changes a file in `/etc`, it restarts the running units the type names as that file's readers, so they load the new version. It doesn't upgrade packages: a type that wants automatic upgrades sets up its distribution's own tool for that.

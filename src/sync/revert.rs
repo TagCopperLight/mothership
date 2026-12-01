@@ -19,6 +19,17 @@ use std::{
 
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
 
+pub enum What {
+    Named(String),
+    Counted(&'static str),
+    Whole,
+}
+
+pub struct Done {
+    pub verb: &'static str,
+    pub what: What,
+}
+
 pub enum Revert {
     Machine(Machine),
     User(User),
@@ -125,6 +136,14 @@ impl Revert {
         }
     }
 
+    pub fn done(&self) -> Done {
+        let (verb, what) = match self {
+            Revert::Machine(change) => change.done(),
+            Revert::User(change) => change.done(),
+        };
+        Done { verb, what }
+    }
+
     pub fn writes_fleet_version(&self) -> bool {
         matches!(
             self,
@@ -135,7 +154,59 @@ impl Revert {
     }
 }
 
+impl Machine {
+    fn done(&self) -> (&'static str, What) {
+        let named = |name: &str| What::Named(name.to_string());
+        let path = |path: &Path| What::Named(path.display().to_string());
+        match self {
+            Machine::Install(name) => ("installed", named(name)),
+            Machine::Uninstall(name) => ("uninstalled", named(name)),
+            Machine::Etc(Etc::Write(_)) => ("wrote", What::Counted("/etc file")),
+            Machine::Etc(Etc::Restore { .. }) => ("restored", What::Counted("/etc file")),
+            Machine::Etc(Etc::Delete(_)) => ("deleted", What::Counted("/etc file")),
+            Machine::Binary(Binary::Write(file)) => ("downloaded", path(file)),
+            Machine::Binary(Binary::Delete(file)) => ("deleted", path(file)),
+            Machine::Unit(unit) => unit.done(),
+            Machine::CreateUser { name, .. } => ("created user", named(name)),
+            Machine::Container(action) => match action {
+                services::Action::Setup => ("set up the services account", What::Whole),
+                services::Action::Teardown => ("removed the services", What::Whole),
+                services::Action::Deploy(name) => ("deployed", named(name)),
+                services::Action::Remove(name) => ("removed service", named(name)),
+                services::Action::Start(name) => ("started", named(name)),
+                services::Action::RemoveContainer(name) => ("removed container", named(name)),
+                services::Action::RemoveLink(name) => ("removed network", named(name)),
+                services::Action::Overwrite { .. } => ("wrote", What::Counted("service file")),
+                services::Action::Probe => ("installed the probe", What::Whole),
+                services::Action::Unprobe => ("removed the probe", What::Whole),
+                services::Action::Login => ("wrote the registry login", What::Whole),
+            },
+            Machine::Applying(Applying::Automatic) => ("turned automatic apply on", What::Whole),
+            Machine::Applying(Applying::Manual) => ("turned automatic apply off", What::Whole),
+        }
+    }
+}
+
 impl User {
+    fn done(&self) -> (&'static str, What) {
+        let named = |name: &str| What::Named(name.to_string());
+        match self {
+            User::Shell(shell) => ("set the login shell to", named(shell)),
+            User::Join(group) => ("joined", named(group)),
+            User::Leave(group) => ("left", named(group)),
+            User::Linger(true) => ("turned lingering on", What::Whole),
+            User::Linger(false) => ("turned lingering off", What::Whole),
+            User::Unit(unit) => unit.done(),
+            User::InstallTool { tool, .. } => ("installed", named(tool.name())),
+            User::ReinstallTool { tool, .. } => ("reinstalled", named(tool.name())),
+            User::UninstallTool { name, .. } => ("uninstalled", named(name)),
+            User::RunInstaller(name) => ("ran installer", named(name)),
+            User::InitChezmoi => ("wrote the chezmoi config", What::Whole),
+            User::ApplyFile { .. } => ("wrote", What::Counted("file")),
+            User::ResetDconf(section) => ("reset dconf", named(section)),
+        }
+    }
+
     pub fn needs_service_manager(&self) -> bool {
         matches!(self, User::Linger(_) | User::Unit(_) | User::ResetDconf(_))
     }
@@ -150,6 +221,13 @@ impl Etc {
 }
 
 impl Unit {
+    fn done(&self) -> (&'static str, What) {
+        match self {
+            Unit::Enable(unit) => ("enabled", What::Named(unit.clone())),
+            Unit::Disable(unit) => ("disabled", What::Named(unit.clone())),
+        }
+    }
+
     fn describe(&self) -> &'static str {
         match self {
             Unit::Enable(_) => "enable and start",
