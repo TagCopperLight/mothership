@@ -19,6 +19,8 @@ fn the_config_text_stays_byte_for_byte_the_same() {
         recipients: PathBuf::from("/home/me/.config/mothership/recipients.txt"),
         profile: "workstation".into(),
         user: "me".into(),
+        hardware: vec!["amd".into(), "battery".into()],
+        options: vec!["encrypted".into()],
         logins: None,
     };
     let text = config_text(&config).unwrap();
@@ -31,6 +33,8 @@ recipientsFile = "/home/me/.config/mothership/recipients.txt"
 useBuiltin = true
 
 [data]
+hardware = ["amd", "battery"]
+options = ["encrypted"]
 profile = "workstation"
 user = "me"
 "#;
@@ -67,6 +71,8 @@ fn the_login_keys_reach_chezmoi_only_when_ssh_from_lists_some() {
         recipients: PathBuf::from("/recipients.txt"),
         profile: "server".into(),
         user: "me".into(),
+        hardware: Vec::new(),
+        options: Vec::new(),
         logins,
     };
     let text = config_text(&config(Some(vec!["ssh-ed25519 AAAA laptop/me".into()]))).unwrap();

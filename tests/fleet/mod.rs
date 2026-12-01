@@ -68,6 +68,18 @@ fn merges_the_blocks_of_the_machines_hardware_and_options() {
 }
 
 #[test]
+fn templates_see_the_hardware_and_options_the_machine_turned_on() {
+    let dir = checkout(SYSTEM);
+    let user_dir = dir.path().join("types/workstation/users/me");
+    fs::create_dir_all(user_dir.join(homes::HOME)).unwrap();
+    fs::write(user_dir.join(USER_TOML), "").unwrap();
+    let repo = load(&dir, &["dual-boot"], &intel()).unwrap();
+    let config = chezmoi_config(&repo, &repo.profiles[0], &crate::support::current_user());
+    assert_eq!(config.hardware, ["intel"]);
+    assert_eq!(config.options, ["dual-boot"]);
+}
+
+#[test]
 fn leaves_out_the_blocks_the_machine_lacks() {
     let dir = checkout(SYSTEM);
     let fleet = load(&dir, &[], &intel()).unwrap();
