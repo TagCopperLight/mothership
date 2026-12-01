@@ -18,6 +18,7 @@ pub struct System {
     pub services: Vec<String>,
     pub releases: BTreeMap<String, crate::release::Release>,
     pub etc_modes: BTreeMap<PathBuf, Mode>,
+    pub etc_readers: BTreeMap<PathBuf, Vec<String>>,
     pub(super) hardware: BTreeMap<String, Block>,
     pub(super) options: BTreeMap<String, Block>,
 }

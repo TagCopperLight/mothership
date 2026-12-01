@@ -217,6 +217,19 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
     if !sources.is_empty() || !etc.is_empty() {
         cmd::root("systemctl", &["daemon-reload"])?;
     }
+    let changed: Vec<&Path> = sources
+        .iter()
+        .chain(&etc)
+        .map(|change| change.path())
+        .collect();
+    let readers = fleet.readers(&changed);
+    if !readers.is_empty() {
+        cmd::root(
+            "systemctl",
+            &[&["try-restart", "--"][..], &readers].concat(),
+        )?;
+        println!("Restarted {}, where running", readers.join(", "));
+    }
     if !binaries.is_empty() {
         release::apply::run(fleet, &binaries)?;
     }
