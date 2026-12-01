@@ -643,12 +643,22 @@ fn chezmoi_config(repo: &Repo, profile: &Profile, user: &User) -> chezmoi::Chezm
             .expect("a profile lives in its fleet");
         Path::new(sync::CURRENT).join(rel)
     };
+    let (mut hardware, mut options) = (Vec::new(), Vec::new());
+    for block in &repo.blocks {
+        match block {
+            Table::Hardware(name) => hardware.push(name.clone()),
+            Table::Option(name) => options.push(name.clone()),
+            Table::Top => {}
+        }
+    }
     chezmoi::ChezmoiConfig {
         source: published(profile.home()),
         identity: secrets::key_path(user),
         recipients: recipients::list_path(&repo.type_name, &profile.name),
         profile: repo.type_name.clone(),
         user: profile.name.clone(),
+        hardware,
+        options,
         logins: profile.logins.clone(),
     }
 }

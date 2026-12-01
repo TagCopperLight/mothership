@@ -72,4 +72,4 @@ Apply writes each user's chezmoi config, pointing at their home in root's checke
 
 ### Hardware
 
-Mothership detects the hardware on every scan and apply. Each hardware block of a type says what to look for, a CPU vendor, a GPU vendor, an ACPI id or a battery, and what it brings: packages, system services and `/etc` files. Examples: the microcode matching the CPU's vendor, the GPU's driver, power profiles when a battery exists, or a fingerprint reader's driver when its ACPI id shows up. Hardware that no block names brings nothing.
+Mothership detects the hardware on every scan and apply. Each hardware block of a type says what to look for, a CPU vendor, a GPU vendor, an ACPI id or a battery, and what it brings: packages, system services and `/etc` files. Examples: the microcode matching the CPU's vendor, the GPU's driver, power profiles when a battery exists, or a fingerprint reader's driver when its ACPI id shows up. Hardware that no block names brings nothing. A home's templates get the names of the blocks a machine detects and of the options it turns on, so a dotfile can differ by machine too.

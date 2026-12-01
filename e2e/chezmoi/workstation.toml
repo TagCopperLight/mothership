@@ -7,5 +7,7 @@ recipientsFile = "/var/lib/mothership/recipients/workstation/me.txt"
 useBuiltin = true
 
 [data]
+hardware = []
+options = []
 profile = "workstation"
 user = "me"

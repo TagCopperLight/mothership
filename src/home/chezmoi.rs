@@ -57,6 +57,8 @@ pub struct ChezmoiConfig {
     pub recipients: PathBuf,
     pub profile: String,
     pub user: String,
+    pub hardware: Vec<String>,
+    pub options: Vec<String>,
     pub logins: Option<Vec<String>>,
 }
 
@@ -192,7 +194,12 @@ pub fn configured(user: &User, config: &ChezmoiConfig) -> Result<bool> {
 }
 
 fn config_text(config: &ChezmoiConfig) -> Result<String> {
-    let mut data = serde_json::json!({ "profile": config.profile, "user": config.user });
+    let mut data = serde_json::json!({
+        "profile": config.profile,
+        "user": config.user,
+        "hardware": config.hardware,
+        "options": config.options,
+    });
     if let Some(keys) = &config.logins {
         data["authorized_keys"] = serde_json::json!(keys);
     }
