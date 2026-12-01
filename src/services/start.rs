@@ -5,7 +5,7 @@ use super::{
     port, registry,
     state::State,
 };
-use crate::{fleet::Fleet, util::http::Curl};
+use crate::{fleet::Fleet, util::http::Curl, util::style};
 use anyhow::{Result, bail};
 use std::{thread, time::Duration};
 
@@ -42,6 +42,7 @@ fn one(engine: &dyn Engine, places: &Places, name: &str, facing: Option<&str>) -
         Binding::Stale(config) => Some(config),
     };
     deploy::join_links(engine, places, name)?;
+    style::step(&format!("Starting {name}"));
     match stale {
         None => engine.start(name),
         Some(config) => {
