@@ -59,6 +59,11 @@ impl Style {
     }
 }
 
+pub fn step(text: &str) {
+    let line = format!("{}…", clean(text));
+    println!("{}", Style::stdout().paint(line, &[Paint::Dim]));
+}
+
 pub fn count(n: usize, noun: &str) -> String {
     if n == 1 {
         format!("1 {noun}")

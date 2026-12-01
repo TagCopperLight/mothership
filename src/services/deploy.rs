@@ -400,6 +400,9 @@ pub fn deploy(
         if !unconfirmed.waits(&wanted.key, image_name, &image.pin()) {
             continue;
         }
+        style::step(&format!(
+            "Checking where {name}'s {image_name} image comes from"
+        ));
         if let Some(why) = engine.confirm(&wanted.key, image, &image.pin())? {
             entry.fleet = wanted.fleet.clone();
             entry.problem = Some(Problem {
@@ -450,13 +453,16 @@ pub fn deploy(
     };
     let started = (|| {
         if let Some(update) = &mut entry.update {
+            style::step(&format!("Stopping {name} and copying its data"));
             engine.stop(name)?;
             engine.snapshot(name, &data, &update.parts)?;
             update.step = Step::Snapshotted;
             save(&entry)?;
         }
         join_links(engine, places, name)?;
+        style::step(&format!("Starting {name}"));
         engine.up(&project)?;
+        style::step(&format!("Checking that {name} stays healthy"));
         engine.health(name)
     })();
     let failure = match started {
@@ -605,6 +611,7 @@ fn prepare(
     let checked = engine.config(project)?;
     compose::check(&checked, &service.name, &project.dir, &data, &images).with_context(shown)?;
     write_override(places, service, &service.pins(), Stage::Published(&checked))?;
+    style::step(&format!("Pulling {}'s images", service.name));
     engine.pull(project)?;
     Ok((files, data))
 }
@@ -638,6 +645,7 @@ fn roll_back(
     entry: &mut Deployed,
     save: Save,
 ) -> Result<Health> {
+    style::step(&format!("Putting {name} back as it was"));
     engine.stop(name)?;
     let update = entry.update.as_mut().expect("only an update rolls back");
     if update.step != Step::PutBack {
@@ -657,6 +665,7 @@ fn roll_back(
         dir: places.project(name),
         env: written_env(places, name)?,
     })?;
+    style::step(&format!("Checking that {name} stays healthy"));
     let health = engine.health(name)?;
     engine.drop_snapshot(name)?;
     Ok(health)
@@ -683,6 +692,7 @@ pub fn describe(pins: &[(&String, &super::Pin)]) -> String {
 }
 
 pub fn remove(engine: &dyn Engine, places: &Places, name: &str, entry: &Deployed) -> Result<()> {
+    style::step(&format!("Removing {name}"));
     engine.down(name)?;
     engine.drop_snapshot(name)?;
     let dir = places.project(name);

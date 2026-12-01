@@ -6,7 +6,7 @@ use super::{
     docker_config, registry, start,
     state::State,
 };
-use crate::{fleet::Fleet, probe, util::file, util::http::Curl};
+use crate::{fleet::Fleet, probe, util::file, util::http::Curl, util::style};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
@@ -55,7 +55,10 @@ impl Action {
 pub fn run(fleet: &Fleet, actions: &[&Action]) -> Result<()> {
     for action in actions {
         match action {
-            Action::Setup => account::setup(&fleet.services)?,
+            Action::Setup => {
+                style::step("Setting up the services account");
+                account::setup(&fleet.services)?
+            }
             Action::Probe => probe::unit::install(fleet)?,
             Action::Unprobe => probe::unit::remove()?,
             _ => {}
