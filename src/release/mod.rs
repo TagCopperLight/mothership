@@ -15,7 +15,6 @@ use std::{
 };
 
 pub const BIN: &str = "/usr/local/bin";
-pub const SUMS: &str = "SHA256SUMS";
 const DOWNLOADS: &str = "https://github.com";
 
 pub type Get<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>>;
@@ -110,7 +109,7 @@ fn check_repo(repo: &str) -> Result<()> {
     }
 }
 
-fn check_sha256(text: &str) -> Result<()> {
+pub fn check_sha256(text: &str) -> Result<()> {
     if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         bail!("{text} isn't a sha256 hash");
     }
@@ -123,20 +122,6 @@ pub fn fetch(get: Get, url: &str, sha256: &str) -> Result<Vec<u8>> {
         bail!("{url} doesn't have the hash the fleet names");
     }
     Ok(bytes)
-}
-
-pub fn sums(text: &str) -> Result<BTreeMap<String, String>> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let (sha256, name) = line
-                .split_once(' ')
-                .with_context(|| format!("{SUMS} has a line without a file name: {line}"))?;
-            let name = name.trim_start_matches(' ').trim_start_matches('*');
-            check_sha256(sha256)?;
-            Ok((name.to_owned(), sha256.to_owned()))
-        })
-        .collect()
 }
 
 pub fn is_system_toml(path: &Path) -> bool {

@@ -89,7 +89,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let text = format!("{e:#}");
             let lines: Vec<String> = text.lines().map(util::style::clean).collect();
-            eprintln!("Error: {}", lines.join("\n"));
+            util::log::error(&lines.join("\n"));
             ExitCode::FAILURE
         }
     }

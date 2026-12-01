@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     fleet::{SYSTEM_TOML, TYPES, git::Git},
-    release::{self, Get, Release, SUMS},
+    release::{self, Get, Release},
     services::version::Version,
 };
 use anyhow::{Context, Result};
@@ -22,12 +22,16 @@ pub struct Watched {
 
 impl Watched {
     pub fn key(&self) -> String {
-        format!("release {}/{}", self.type_name, self.name)
+        key(&self.type_name, &self.name)
     }
 
     pub fn path(&self) -> String {
         format!("{TYPES}/{}/{SYSTEM_TOML}", self.type_name)
     }
+}
+
+pub fn key(type_name: &str, name: &str) -> String {
+    format!("release {type_name}/{name}")
 }
 
 #[derive(Debug, PartialEq)]
@@ -97,16 +101,26 @@ struct Listed {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    assets: Vec<Asset>,
 }
 
-fn versions(get: Get, repo: &str) -> Result<Vec<String>> {
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    digest: Option<String>,
+}
+
+fn versions(get: Get, repo: &str) -> Result<BTreeMap<String, Vec<Asset>>> {
     let body = get(&format!("{API}/{repo}/releases?per_page=100"))?;
     let listed: Vec<Listed> =
         serde_json::from_slice(&body).with_context(|| format!("reading {repo}'s releases"))?;
     Ok(listed
         .into_iter()
         .filter(|listed| !listed.draft && !listed.prerelease)
-        .filter_map(|listed| listed.tag_name.strip_prefix('v').map(str::to_owned))
+        .filter_map(|listed| {
+            let version = listed.tag_name.strip_prefix('v')?.to_owned();
+            Some((version, listed.assets))
+        })
         .collect())
 }
 
@@ -119,7 +133,8 @@ fn watch(
 ) -> Result<()> {
     let release = &item.release;
     let current = Version::parse(&release.version)?;
-    let (newer, major) = plan::candidates(&current, versions(get, &release.repo)?);
+    let versions = versions(get, &release.repo)?;
+    let (newer, major) = plan::candidates(&current, versions.keys().cloned().collect());
     plan::note_major(
         state,
         item.key(),
@@ -133,12 +148,7 @@ fn watch(
         }),
     );
     for version in newer {
-        let sums = release::sums(&String::from_utf8(get(&release::url(
-            &release.repo,
-            &version,
-            SUMS,
-        ))?)?)?;
-        let sha256 = match hashes(release, &sums) {
+        let sha256 = match hashes(release, &versions[&version]) {
             Ok(sha256) => sha256,
             Err(e) => {
                 found
@@ -176,15 +186,22 @@ fn watch(
     Ok(())
 }
 
-fn hashes(release: &Release, sums: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
+fn hashes(release: &Release, assets: &[Asset]) -> Result<BTreeMap<String, String>> {
     release
         .binaries
         .iter()
         .map(|(name, binary)| {
-            let sha256 = sums
-                .get(&binary.asset)
-                .with_context(|| format!("its {SUMS} doesn't list {}", binary.asset))?;
-            Ok((name.clone(), sha256.clone()))
+            let asset = assets
+                .iter()
+                .find(|asset| asset.name == binary.asset)
+                .with_context(|| format!("it has no asset {}", binary.asset))?;
+            let sha256 = asset
+                .digest
+                .as_deref()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .with_context(|| format!("GitHub lists no sha256 for {}", binary.asset))?;
+            release::check_sha256(sha256)?;
+            Ok((name.clone(), sha256.to_owned()))
         })
         .collect()
 }

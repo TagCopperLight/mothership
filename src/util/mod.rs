@@ -2,6 +2,7 @@ pub mod cmd;
 pub mod file;
 pub mod hash;
 pub mod http;
+pub mod log;
 pub mod parallel;
 pub mod prompt;
 pub mod style;

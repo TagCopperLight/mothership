@@ -42,15 +42,6 @@ fn check_refuses_what_could_land_elsewhere_or_twice() {
 }
 
 #[test]
-fn sums_reads_what_sha256sum_prints() {
-    let text = format!("{}  psst-x86_64\n{} *snitch-x86_64\n", hex(1), hex(2));
-    let sums = sums(&text).unwrap();
-    assert_eq!(sums["psst-x86_64"], hex(1));
-    assert_eq!(sums["snitch-x86_64"], hex(2));
-    assert!(super::sums("nothing\n").is_err());
-}
-
-#[test]
 fn fetch_refuses_bytes_with_another_hash() {
     let get = |_: &str| Ok(b"binary".to_vec());
     let good = hash::sha256(b"binary");

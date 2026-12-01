@@ -25,22 +25,24 @@ fn watched(version: &str, mine: bool) -> Watched {
 }
 
 fn github(url: &str) -> Result<Vec<u8>> {
-    if url == "https://api.github.com/repos/me/psst/releases?per_page=100" {
-        let listed = serde_json::json!([
-            { "tag_name": "v2.0.0", "draft": false, "prerelease": false },
-            { "tag_name": "v1.4.0", "draft": true, "prerelease": false },
-            { "tag_name": "v1.3.0-rc1", "draft": false, "prerelease": true },
-            { "tag_name": "v1.3.0", "draft": false, "prerelease": false },
-            { "tag_name": "v1.2.0", "draft": false, "prerelease": false },
-        ]);
-        return Ok(listed.to_string().into_bytes());
-    }
-    let version = url
-        .strip_prefix("https://github.com/me/psst/releases/download/v")
-        .and_then(|rest| rest.strip_suffix("/SHA256SUMS"))
-        .unwrap_or_else(|| panic!("unexpected {url}"));
-    let n = if version == "1.2.0" { 1 } else { 3 };
-    Ok(format!("{}  psst-x86_64\n{}  other\n", hex(n), hex(9)).into_bytes())
+    assert_eq!(
+        url,
+        "https://api.github.com/repos/me/psst/releases?per_page=100"
+    );
+    let assets = |n: u8| {
+        serde_json::json!([
+            { "name": "psst-x86_64", "digest": format!("sha256:{}", hex(n)) },
+            { "name": "other", "digest": format!("sha256:{}", hex(9)) },
+        ])
+    };
+    let listed = serde_json::json!([
+        { "tag_name": "v2.0.0", "draft": false, "prerelease": false, "assets": assets(4) },
+        { "tag_name": "v1.4.0", "draft": true, "prerelease": false, "assets": assets(5) },
+        { "tag_name": "v1.3.0-rc1", "draft": false, "prerelease": true, "assets": assets(6) },
+        { "tag_name": "v1.3.0", "draft": false, "prerelease": false, "assets": assets(3) },
+        { "tag_name": "v1.2.0", "draft": false, "prerelease": false, "assets": assets(1) },
+    ]);
+    Ok(listed.to_string().into_bytes())
 }
 
 #[test]
@@ -111,7 +113,7 @@ fn a_release_missing_an_asset_is_skipped_and_reported() {
     let found = plan(&[item], &github, &mut state, 0, Round::Mine);
     assert!(found.updates.is_empty());
     assert!(
-        found.failures[0].contains("doesn't list gone"),
+        found.failures[0].contains("it has no asset gone"),
         "{:?}",
         found.failures
     );

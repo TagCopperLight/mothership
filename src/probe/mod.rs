@@ -15,6 +15,7 @@ use crate::{
     trust::verify,
     util::file,
     util::http::{self, Curl, Http, Request},
+    util::log::{self, Level},
 };
 use anyhow::{Context, Result, bail};
 use plan::{Update, Watched};
@@ -114,12 +115,11 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         .map(Watched::key)
         .chain(watched_releases.iter().map(releases::Watched::key))
         .collect();
+    let noticed = state.notices.clone();
     plan::keep_notices(state, &keys);
     let found = plan::plan(&watched, &registry, state, now, round, &verify);
-    let released = releases::plan(&watched_releases, &http::download, state, now, round);
-    for notice in state.notices.values() {
-        println!("{notice}");
-    }
+    let released = releases::plan(&watched_releases, &http::get, state, now, round);
+    report_majors(&noticed, &state.notices);
     let mut failures = found.failures;
     failures.extend(released.failures);
     if round == plan::Round::Everything
@@ -131,7 +131,9 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         };
         let done = rebuild::ask(&github, &registry, &watched, fleet_repo.as_deref(), state);
         for asked in done.asked {
-            println!("Asked to rebuild {asked}, since a base image changed");
+            log::info(&format!(
+                "Asked to rebuild {asked}, since a base image changed"
+            ));
         }
         failures.extend(done.failures);
     }
@@ -143,7 +145,7 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         )),
     };
     if found.updates.is_empty() && released.updates.is_empty() {
-        println!("Every image and release is up to date.");
+        log::info("Every image and release is up to date.");
         return failed();
     }
     let signing = setting.credentials.join(unit::SIGNING);
@@ -164,8 +166,48 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         &setting.fleet,
         &format!("{commit}:refs/heads/main"),
     ])?;
-    println!("Pushed {}", short(&commit));
+    log::info(&format!("Pushed {}", short(&commit)));
+    report_updates(&found.updates, &released.updates, &commit);
     failed()
+}
+
+fn report_majors(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) {
+    for (key, notice) in after {
+        if before.get(key) != Some(notice) {
+            log::topic(Level::Warn, &format!("probe/majors/{key}"), notice);
+        }
+    }
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        log::topic(
+            Level::Info,
+            &format!("probe/majors/{key}"),
+            &format!("{key} has no newer major to move to by hand"),
+        );
+    }
+}
+
+fn report_updates(updates: &[Update], released: &[releases::Update], commit: &str) {
+    let moves = updates
+        .iter()
+        .map(|u| {
+            (
+                plan::key(&u.service, &u.name),
+                &u.from.version,
+                &u.to.version,
+            )
+        })
+        .chain(
+            released
+                .iter()
+                .map(|u| (releases::key(&u.type_name, &u.name), &u.from, &u.to)),
+        );
+    for (key, from, to) in moves {
+        log::topic(
+            Level::Info,
+            &format!("probe/updates/{key}"),
+            &format!("{key} moved from {from} to {to} in {}", short(commit)),
+        );
+    }
 }
 
 fn known_hosts(setting: &Setting) -> Result<PathBuf> {

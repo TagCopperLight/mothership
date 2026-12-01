@@ -24,9 +24,7 @@ binaries.snitch = { asset = "snitch-x86_64", sha256 = "…" }
 binaries.psst = { asset = "psst-x86_64", sha256 = "…" }
 ```
 
-`version` names the release of tag `v<version>`. Each binary goes to `/usr/local/bin/<name>`, owned by root and executable by everyone, from the release asset `asset`. `sha256` is the hash of that asset, as the release's `SHA256SUMS` gives it. The name `mothership` is refused, since mothership updates itself ([TRUST](TRUST.md#motherships-own-updates)). One block holds every binary of a repo, so they all move to a new version together.
-
-A repo whose release a type runs publishes, for each version tag, its binaries and a `SHA256SUMS` file listing them, as `sha256sum` prints it.
+`version` names the release of tag `v<version>`. Each binary goes to `/usr/local/bin/<name>`, owned by root and executable by everyone, from the release asset `asset`. `sha256` is the hash of that asset, as GitHub lists it for the release. The name `mothership` is refused, since mothership updates itself ([TRUST](TRUST.md#motherships-own-updates)). One block holds every binary of a repo, so they all move to a new version together.
 
 ### Apply
 

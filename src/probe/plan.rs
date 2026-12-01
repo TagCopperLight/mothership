@@ -20,8 +20,12 @@ impl Watched {
     }
 
     pub fn key(&self) -> String {
-        format!("{} {}", self.service, self.name)
+        key(&self.service, &self.name)
     }
+}
+
+pub fn key(service: &str, name: &str) -> String {
+    format!("{service} {name}")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
