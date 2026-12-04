@@ -3,6 +3,7 @@ mod binaries;
 mod commits;
 mod etc;
 pub mod files;
+mod folder;
 mod home;
 pub mod json;
 mod keys;
@@ -124,6 +125,7 @@ pub fn checks(fleet: &Fleet, db: &Db, record: &Record, which: Checks) -> Result<
             item.section = Section::Fleet;
         }
     }
+    etc::collapse_deleted(fleet, &mut items)?;
     Ok(items)
 }
 
@@ -158,6 +160,11 @@ fn member(fleet: &Fleet, ships: &Ships, i: usize, which: Checks) -> Result<Vec<I
     });
     for item in &mut items {
         item.member = Some(i);
+        if let Some(folder) = &mut item.folder {
+            for file in &mut folder.files {
+                file.member = Some(i);
+            }
+        }
     }
     Ok(items)
 }

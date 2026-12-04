@@ -31,6 +31,7 @@ pub enum Preview {
         dir: PathBuf,
         rels: Vec<PathBuf>,
     },
+    Names(Vec<PathBuf>),
     Home {
         path: PathBuf,
         user: User,
@@ -149,6 +150,10 @@ impl Preview {
                 }
                 files(dir, rels)?
             }
+            Preview::Names(rels) => rels
+                .iter()
+                .map(|rel| rel.to_string_lossy().into_owned())
+                .collect(),
             Preview::Diff { old, new } => diff(old, new)?,
             Preview::Original { path, archive } => original(path, archive)?,
             Preview::Home { path, user } => {

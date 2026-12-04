@@ -5,7 +5,7 @@ use crate::{
         stage::{self, Advance, Stage},
     },
     sync::answer::{Answer, Offer},
-    sync::item::{Adding, Item},
+    sync::item::{Adding, Change, Item},
     sync::record::Record,
     sync::revert,
     sync::scan::{self, Columns, json},
@@ -119,7 +119,11 @@ impl<'a> Answers<'a> {
                 unreachable!("review handles quit and open before an answer")
             }
             Answer::Add(add) | Answer::Secret(add) => {
-                if !confirm_files(item, "adds", prompt)? {
+                let does = match item.change {
+                    Change::Removed => "removes",
+                    _ => "adds",
+                };
+                if !confirm_files(item, does, prompt)? {
                     return Ok(Outcome::Declined);
                 }
                 match add.apply(fleet, member, prompt, &item.seen)? {
@@ -132,7 +136,11 @@ impl<'a> Answers<'a> {
                 }
             }
             Answer::Revert => {
-                if !confirm_files(item, "deletes", prompt)? {
+                let does = match item.change {
+                    Change::Removed => "restores",
+                    _ => "deletes",
+                };
+                if !confirm_files(item, does, prompt)? {
                     return Ok(Outcome::Declined);
                 }
                 reverts = item.reverts();

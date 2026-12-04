@@ -228,7 +228,9 @@ impl Item {
 
     pub fn reverts(&self) -> Vec<(&str, &Revert)> {
         match &self.folder {
-            Some(folder) if !folder.whole => folder.files.iter().flat_map(Item::reverts).collect(),
+            Some(folder) if !folder.whole || self.revert.is_none() => {
+                folder.files.iter().flat_map(Item::reverts).collect()
+            }
             _ => self
                 .revert
                 .iter()

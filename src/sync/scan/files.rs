@@ -1,4 +1,4 @@
-use super::join;
+use super::{folder, join};
 use crate::sync::item::{Change, Item, Secret};
 use crate::sync::kind::Kind;
 use crate::{
@@ -9,10 +9,11 @@ use crate::{
     sync::preview::Preview,
     sync::revert::User,
     util::cmd::{self, As},
+    util::style,
 };
 use anyhow::{Context, Result};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     ffi::OsStr,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -49,9 +50,14 @@ impl Chezmoi {
 pub fn scan(fleet: &Fleet, member: &Member, chezmoi: &Chezmoi) -> Result<Vec<Item>> {
     let user = member.user();
     let Chezmoi {
-        encrypted, status, ..
+        managed,
+        encrypted,
+        status,
     } = chezmoi;
+    let managed_set: HashSet<&Path> = managed.iter().map(PathBuf::as_path).collect();
     let mut items = Vec::new();
+    let mut deleted_files = Vec::new();
+    let mut deleted_dirs = Vec::new();
     let root = member.chezmoi_root(fleet);
     for line in status
         .split(|byte| *byte == b'\n')
@@ -84,11 +90,47 @@ pub fn scan(fleet: &Fleet, member: &Member, chezmoi: &Chezmoi) -> Result<Vec<Ite
                 path: path.clone(),
                 root: root.clone(),
             });
-        items.push(if encrypted.contains(&path) {
+        let item = if encrypted.contains(&path) {
             item.secret(Secret::Fleet)
         } else {
             item.guessing_tracked(&path)
-        });
+        };
+        if edited && change == Change::Removed && !member.ignore.matches(Kind::File, &item.subject)
+        {
+            if managed_set.contains(path.as_path()) {
+                deleted_files.push((path, item));
+            } else {
+                deleted_dirs.push((path, item));
+            }
+        } else {
+            items.push(item);
+        }
+    }
+    let collapsed = folder::collapse_deleted(
+        &user.home,
+        managed,
+        deleted_files,
+        |dirs| {
+            user.with_rights(|| {
+                Ok(dirs
+                    .iter()
+                    .filter(|dir| folder::is_missing(dir))
+                    .map(|dir| dir.to_path_buf())
+                    .collect())
+            })
+        },
+        |_, _| true,
+        |dir, files| deleted_folder(user, dir, files),
+    )?;
+    items.extend(collapsed.items);
+    for (dir_path, item) in deleted_dirs {
+        if !collapsed
+            .dirs
+            .iter()
+            .any(|root| dir_path == *root || dir_path.starts_with(root))
+        {
+            items.push(item);
+        }
     }
     if !member.open {
         items.extend(
@@ -99,6 +141,34 @@ pub fn scan(fleet: &Fleet, member: &Member, chezmoi: &Chezmoi) -> Result<Vec<Ite
     }
 
     Ok(items)
+}
+
+fn deleted_folder(
+    user: &crate::system::user::User,
+    dir: &Path,
+    files: Vec<(PathBuf, Item)>,
+) -> Result<Item> {
+    let names = files
+        .iter()
+        .map(|(path, _)| Ok(path.strip_prefix(dir)?.to_path_buf()))
+        .collect::<Result<Vec<_>>>()?;
+    let secret = files.iter().any(|(_, file)| file.secret == Secret::Fleet);
+    let count = style::count(files.len(), "file");
+    let children = files.into_iter().map(|(_, file)| file).collect();
+    let item = Item::new(Kind::File, Change::Removed, user.tilde(dir), "deleted")
+        .noting(count)
+        .with(Add::Forget(dir.to_path_buf()))
+        .reverting(User::ApplyFile {
+            path: dir.to_path_buf(),
+            edited: true,
+        })
+        .showing(Preview::Names(names))
+        .holding(children, true);
+    Ok(if secret {
+        item.secret(Secret::Fleet)
+    } else {
+        item
+    })
 }
 
 fn status_line(line: &[u8]) -> Option<(u8, u8, &Path)> {

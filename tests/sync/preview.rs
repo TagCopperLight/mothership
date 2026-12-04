@@ -92,3 +92,12 @@ fn what_was_shown_must_match_what_is_added() {
     fs::write(file.path(), "two").unwrap();
     assert!(seen.check(file.path(), &digest(file.path())).is_err());
 }
+
+#[test]
+fn names_preview_lists_the_relative_paths() {
+    let preview = Preview::Names(vec!["a.conf".into(), "sub/b.conf".into()]);
+    assert_eq!(
+        preview.render(&Seen::default()).unwrap(),
+        ["a.conf", "sub/b.conf"]
+    );
+}

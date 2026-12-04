@@ -86,3 +86,20 @@ fn part_of_a_folder_ignores_and_deletes_its_own_files() {
     );
     assert_eq!(subjects(&folder(false)), ["/etc/vpn/a", "/etc/vpn/b"]);
 }
+
+#[test]
+fn a_whole_folder_without_its_own_revert_ignores_as_a_folder_and_reverts_each_file() {
+    let file = |path: &str| {
+        Item::new(Kind::Etc, Change::Removed, path, "deleted")
+            .reverting(revert::Etc::Write(path.into()))
+    };
+    let folder = Item::new(Kind::Etc, Change::Removed, "/etc/app", "deleted")
+        .holding(vec![file("/etc/app/a"), file("/etc/app/b")], true);
+    let subjects: Vec<&str> = folder
+        .reverts()
+        .iter()
+        .map(|(subject, _)| *subject)
+        .collect();
+    assert_eq!(folder.ignore_lines(), ["etc /etc/app"]);
+    assert_eq!(subjects, ["/etc/app/a", "/etc/app/b"]);
+}

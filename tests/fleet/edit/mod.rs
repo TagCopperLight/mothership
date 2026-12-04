@@ -451,7 +451,7 @@ fn removing_from_etc_drops_the_folders_left_empty() {
     fs::create_dir_all(etc.join("a/b")).unwrap();
     fs::write(etc.join("a/b/file"), "").unwrap();
     fs::write(etc.join("kept"), "").unwrap();
-    etc::remove(&checkout.fleet, Path::new("a/b/file")).unwrap();
+    etc::remove(&checkout.fleet, &[PathBuf::from("a/b/file")]).unwrap();
     assert!(!etc.join("a").exists());
     assert!(etc.join("kept").exists());
 }
@@ -463,14 +463,14 @@ fn removing_from_etc_drops_its_mode_and_check() {
     let kept =
         "[etc_modes]\n\"grub.d/dual\" = \"600\"\n[etc_checks]\n\"grub.d/dual\" = [\"true\"]\n";
     fs::write(&system, format!("{SYSTEM}\n[etc_modes]\n\"battery.conf\" = \"600\"\n\"grub.d/dual\" = \"600\"\n[etc_checks]\n\"battery.conf\" = [\"true\"]\n\"grub.d/dual\" = [\"true\"]\n")).unwrap();
-    etc::remove(&checkout.fleet, Path::new("battery.conf")).unwrap();
+    etc::remove(&checkout.fleet, &[PathBuf::from("battery.conf")]).unwrap();
     assert!(checkout.system().ends_with(kept));
 }
 
 #[test]
 fn removing_a_blocks_file_drops_it_from_the_block() {
     let checkout = Checkout::new();
-    etc::remove(&checkout.fleet, Path::new("battery.conf")).unwrap();
+    etc::remove(&checkout.fleet, &[PathBuf::from("battery.conf")]).unwrap();
     assert!(checkout.system().contains("[hardware.laptop]\ndetect = \"battery\"\npackages = [\"power-profiles-daemon\"]\nservices = [\"power-profiles-daemon.service\"]\netc = []\n"));
 }
 
@@ -610,7 +610,7 @@ fn review_changes_a_layers_file_and_list_in_the_layer() {
     );
     assert_eq!(checkout.system(), type_before);
 
-    etc::remove(&checkout.fleet, rel).unwrap();
+    etc::remove(&checkout.fleet, &rels).unwrap();
     assert!(!checkout.dir.path().join("layers/psst/etc/psst").exists());
     assert!(!checkout.read("layers/psst/system.toml").contains("relay"));
 }

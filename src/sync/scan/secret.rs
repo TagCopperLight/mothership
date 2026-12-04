@@ -107,7 +107,11 @@ fn token_at(path: &Path) -> Result<Option<&'static str>> {
 pub fn finish(fleet: &Fleet, mut item: Item) -> Result<Vec<Item>> {
     match item.folder.take() {
         None => Ok(vec![judged(fleet, item).0]),
-        Some(folder) => split(fleet, item, folder.files),
+        Some(folder) if item.guess.is_some() => split(fleet, item, folder.files),
+        Some(folder) => {
+            item.folder = Some(folder);
+            Ok(vec![item])
+        }
     }
 }
 

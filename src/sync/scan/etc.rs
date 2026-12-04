@@ -1,5 +1,5 @@
-use super::services;
-use crate::sync::item::{Change, Item, Secret};
+use super::{folder, services};
+use crate::sync::item::{Adding, Change, Item, Secret, Section};
 use crate::sync::kind::Kind;
 use crate::{
     fleet::edit::Add,
@@ -7,11 +7,12 @@ use crate::{
     package::{Backup, Db, Origin, Package},
     secrets::{self, Storage},
     sync::preview::Preview,
-    sync::revert::Etc,
+    sync::revert::{Etc, Machine, Revert},
     system::systemd,
     trust::sign,
     util::file,
     util::hash,
+    util::style,
     util::walk,
 };
 use anyhow::{Context, Result};
@@ -66,7 +67,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
             Compare::Missing => Some(
                 item(Change::Removed, "deleted")
                     .with(Add::RemoveEtc {
-                        rel: rel.clone(),
+                        rels: vec![rel.clone()],
                         layer,
                     })
                     .reverting(Etc::Write(path.clone()))
@@ -193,6 +194,79 @@ pub fn folder(dir: &Path, files: Vec<(PathBuf, Item)>, whole: bool) -> Result<It
         false => item,
     };
     Ok(item.holding(files.into_iter().map(|(_, file)| file).collect(), whole))
+}
+
+pub fn collapse_deleted(fleet: &Fleet, items: &mut Vec<Item>) -> Result<()> {
+    let mut kept = Vec::with_capacity(items.len());
+    let mut deleted = Vec::new();
+    for item in items.drain(..) {
+        if item.kind == Kind::Etc
+            && item.section == Section::Machine
+            && item.change == Change::Removed
+            && !fleet.ignore.matches(Kind::Etc, &item.subject)
+            && let Some(Revert::Machine(Machine::Etc(Etc::Write(path)))) = &item.revert
+        {
+            deleted.push((path.clone(), item));
+        } else {
+            kept.push(item);
+        }
+    }
+    let etc_root = Path::new(file::ETC);
+    let tracked: Vec<PathBuf> = fleet.etc.iter().map(|rel| etc_root.join(rel)).collect();
+    let collapsed = folder::collapse_deleted(
+        etc_root,
+        &tracked,
+        deleted,
+        |dirs| {
+            Ok(dirs
+                .iter()
+                .filter(|dir| folder::is_missing(dir))
+                .map(|dir| dir.to_path_buf())
+                .collect())
+        },
+        |a, b| etc_layer(a) == etc_layer(b),
+        deleted_folder,
+    )?;
+    kept.extend(collapsed.items);
+    *items = kept;
+    Ok(())
+}
+
+fn etc_layer(item: &Item) -> Option<&str> {
+    match &item.add {
+        Adding::Offered(Add::RemoveEtc { layer, .. }) => layer.as_deref(),
+        _ => None,
+    }
+}
+
+fn deleted_folder(dir: &Path, files: Vec<(PathBuf, Item)>) -> Result<Item> {
+    let rels = files
+        .iter()
+        .map(|(path, _)| Ok(path.strip_prefix(file::ETC)?.to_path_buf()))
+        .collect::<Result<Vec<_>>>()?;
+    let names = files
+        .iter()
+        .map(|(path, _)| Ok(path.strip_prefix(dir)?.to_path_buf()))
+        .collect::<Result<Vec<_>>>()?;
+    let layer = etc_layer(&files[0].1).map(str::to_owned);
+    let secret = files.iter().any(|(_, file)| file.secret == Secret::Fleet);
+    let count = style::count(files.len(), "file");
+    let children = files.into_iter().map(|(_, file)| file).collect();
+    let item = Item::new(
+        Kind::Etc,
+        Change::Removed,
+        dir.display().to_string(),
+        "deleted",
+    )
+    .noting(count)
+    .with(Add::RemoveEtc { rels, layer })
+    .showing(Preview::Names(names))
+    .holding(children, true);
+    Ok(if secret {
+        item.secret(Secret::Fleet)
+    } else {
+        item
+    })
 }
 
 fn fleet_side(fleet: &Fleet, rel: &Path, now: Option<&Path>) -> Preview {

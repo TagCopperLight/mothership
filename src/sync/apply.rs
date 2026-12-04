@@ -116,7 +116,13 @@ fn round(
             _ if scan::ignored(&fleet, item) => {}
             _ if item.secret == Secret::Locked => locked.push(item),
             _ if item.change == Change::Unreadable => unread.push(item),
-            (Some(revert), _) if revert.writes_fleet_version() => edited.push(item),
+            _ if item
+                .reverts()
+                .first()
+                .is_some_and(|(_, revert)| revert.writes_fleet_version()) =>
+            {
+                edited.push(item)
+            }
             _ => left += 1,
         }
     }

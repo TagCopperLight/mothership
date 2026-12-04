@@ -74,7 +74,7 @@ Review walks through each difference and asks who is right:
 - **ignore**: neither matters. The type's ignore list gets it, for noise such as a cache folder.
 - **pass**: the owner doesn't know yet. The next review asks again.
 
-A new folder is one question, and adding or reverting it first says how many files that touches. In `/etc`, **open** replaces it with one question per file. Once part of a folder is in the fleet, scan lists its other files one by one.
+A new or deleted folder is one question, and adding or reverting it first says how many files that touches. On a new folder of `/etc` or a deleted folder, **open** replaces it with one question per file. Once part of a folder is in the fleet, scan lists its other files one by one.
 
 Review offers **add** only when the fleet can rebuild the item: a tool must come from a registry, a git branch, or an installer: a command the user lists that creates it. Otherwise it says why.
 

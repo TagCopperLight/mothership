@@ -131,7 +131,14 @@ fn write(fleet: &Fleet, file: &Copied, storage: Storage) -> Result<()> {
     Ok(())
 }
 
-pub fn remove(fleet: &Fleet, rel: &Path) -> Result<()> {
+pub fn remove(fleet: &Fleet, rels: &[PathBuf]) -> Result<()> {
+    for rel in rels {
+        remove_one(fleet, rel)?;
+    }
+    Ok(())
+}
+
+fn remove_one(fleet: &Fleet, rel: &Path) -> Result<()> {
     let dest = fleet.etc_source(rel);
     fs::remove_file(&dest).with_context(|| format!("removing {}", dest.display()))?;
     let root = fleet.etc_dir(rel);

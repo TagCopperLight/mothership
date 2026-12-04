@@ -103,7 +103,7 @@ pub enum Add {
         layer: Option<String>,
     },
     RemoveEtc {
-        rel: PathBuf,
+        rels: Vec<PathBuf>,
         layer: Option<String>,
     },
     Pref {
@@ -233,7 +233,7 @@ impl Add {
             Add::CopyEtc { rels, storage, .. } => {
                 etc::copy(fleet, Path::new(file::ETC), rels, *storage, seen)?
             }
-            Add::RemoveEtc { rel, .. } => etc::remove(fleet, rel)?,
+            Add::RemoveEtc { rels, .. } => etc::remove(fleet, rels)?,
             Add::Pref {
                 user_js,
                 key,
