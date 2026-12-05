@@ -40,7 +40,7 @@ The probe runs on one machine, the one `mothership.toml` names, as a system serv
 
 It follows each release in a type's or a layer's `system.toml` the same way, from the repo's GitHub releases: a repo of the fleet's owner is one of the owner's, any other is public. For a new version, it writes the version and each binary's hash, as GitHub lists it for the release.
 
-Each line the probe writes to the journal carries its level. A new major, and each version it moves, also carry a topic in the `MOTHERSHIP_TOPIC` field, one per image or release, so a tool such as psst's snitch can follow them: the next line on a topic replaces the last.
+Each line the probe writes to the journal carries its level. A new major carries a `probe/majors/<key>` topic in the `MOTHERSHIP_TOPIC` field, and each pushed update commit carries the `probe/updates` topic with a summary line and a multiline body listing every moved image or release and the commit SHA. If a probe round hits a transient error, it retries up to three times with a one-minute cooldown before failing.
 
 It signs its changes in one commit and pushes it. Machines then apply it like any other fleet change ([SYNC](SYNC.md)).
 
@@ -91,7 +91,7 @@ The probe's keys are created on its machine and never enter the fleet.
 A repo whose image the fleet runs releases this way:
 
 - A version tag (`v1.9.2` or `1.9.2`) makes a release. CI builds and publishes the image, and rebuilds the current version on a `rebuild` event.
-- The Dockerfile sits at the repo's root and names base images by version, never by digest, so a rebuild picks up their fixes.
+- The Dockerfile sits at the repo's root (or at the relative path named by `dockerfile` on the image) and names base images by version, never by digest, so a rebuild picks up their fixes.
 - The app has a health check that answers only when it can serve requests.
 - The app migrates its data when it starts, so a patch or a minor never needs a hand step.
 - The app reads its secrets from files.

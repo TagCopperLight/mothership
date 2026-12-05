@@ -63,3 +63,61 @@ fn the_probes_commit_passes_the_check_every_machine_runs() {
         "minipc/probe <probe@minipc>\nUpdate 1 image\n\nserver/db db: 16.4 to 16.5"
     );
 }
+
+#[test]
+fn retries_up_to_three_times_with_a_cooldown() {
+    let mut tries = 0;
+    let mut pauses = Vec::new();
+    retry(
+        3,
+        |d| pauses.push(d),
+        || {
+            tries += 1;
+            match tries < 3 {
+                true => bail!("blip {tries}"),
+                false => Ok(()),
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(tries, 3);
+    assert_eq!(pauses, [RETRY_COOLDOWN, RETRY_COOLDOWN]);
+
+    let mut tries = 0;
+    let mut pauses = Vec::new();
+    let err = retry(
+        3,
+        |d| pauses.push(d),
+        || {
+            tries += 1;
+            bail!("still down {tries}")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(tries, 3);
+    assert_eq!(pauses, [RETRY_COOLDOWN, RETRY_COOLDOWN]);
+    assert_eq!(err.to_string(), "still down 3");
+}
+
+#[test]
+fn formats_updates_with_summary_and_body() {
+    let digest_refresh = Update {
+        service: "minipc-debian/gateway".into(),
+        name: "caddy".into(),
+        from: Pin {
+            version: "2.11.9".into(),
+            digest: format!("sha256:{}", "1".repeat(64)),
+        },
+        to: Pin {
+            version: "2.11.9".into(),
+            digest: format!("sha256:{}", "2".repeat(64)),
+        },
+    };
+    let text = format_updates(&[digest_refresh], &[], "46af0fe0eff0deadbeef");
+    assert_eq!(
+        text,
+        "Refreshed minipc-debian/gateway caddy (2.11.9 digest)\n\n\
+         Commit: 46af0fe0eff0\n\
+         minipc-debian/gateway caddy: 2.11.9 (digest refreshed)"
+    );
+}

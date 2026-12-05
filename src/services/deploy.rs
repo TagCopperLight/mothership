@@ -1,5 +1,5 @@
 use super::{
-    COMPOSE, Check, Published, Rendered, SECRETS, Service, compose,
+    COMPOSE, Check, Pin, Published, Rendered, SECRETS, Service, compose,
     confirm::Unconfirmed,
     docker::{Engine, Health, Project},
     link,
@@ -104,6 +104,85 @@ impl Outcome {
 
 fn topic(name: &str) -> String {
     format!("apply/services/{name}")
+}
+
+fn short_digest(digest: &str) -> &str {
+    let bare = digest.strip_prefix("sha256:").unwrap_or(digest);
+    &bare[..bare.len().min(12)]
+}
+
+fn report_text(
+    name: &str,
+    outcome: &Outcome,
+    before: Option<&Deployed>,
+    after: &Deployed,
+) -> String {
+    let prev = before.map(|b| &b.running);
+    let mut changes: Vec<(&str, Option<&Pin>, &Pin)> = Vec::new();
+    for (image, pin) in &after.running {
+        let old = prev.and_then(|running| running.get(image));
+        if old != Some(pin) {
+            changes.push((image.as_str(), old, pin));
+        }
+    }
+    let summary = match outcome {
+        Outcome::Updated => match changes.as_slice() {
+            [(_, Some(old), new)] if old.version != new.version => {
+                format!("Updated {name} ({} → {})", old.version, new.version)
+            }
+            [(_, Some(_), new)] => format!("Updated {name} ({} digest)", new.version),
+            _ => format!("Updated {name}"),
+        },
+        Outcome::Started => match after.running.values().collect::<Vec<_>>().as_slice() {
+            [only] => format!("Started {name} ({})", only.version),
+            _ => format!("Started {name}"),
+        },
+        _ => style::clean(&outcome.said(name)),
+    };
+    let mut lines = Vec::new();
+    match outcome {
+        Outcome::Updated => {
+            if changes.is_empty() {
+                lines.push("Configuration updated".to_owned());
+            } else {
+                for (image, old, new) in &changes {
+                    let detail = match old {
+                        Some(old) if old.version != new.version => {
+                            format!("{} → {}", old.version, new.version)
+                        }
+                        Some(_) => {
+                            format!("{} (digest {})", new.version, short_digest(&new.digest))
+                        }
+                        None => format!("{} ({})", new.version, short_digest(&new.digest)),
+                    };
+                    lines.push(format!("{image}: {detail}"));
+                }
+            }
+        }
+        Outcome::Started => {
+            for (image, pin) in &after.running {
+                lines.push(format!(
+                    "{image}: {} ({})",
+                    pin.version,
+                    short_digest(&pin.digest)
+                ));
+            }
+        }
+        _ => {
+            for (image, pin) in &after.running {
+                lines.push(format!(
+                    "Running {image}: {} ({})",
+                    pin.version,
+                    short_digest(&pin.digest)
+                ));
+            }
+        }
+    }
+    if lines.is_empty() {
+        summary
+    } else {
+        format!("{summary}\n\n{}", lines.join("\n"))
+    }
 }
 
 pub fn removed(places: &Places, name: &str) {
@@ -586,7 +665,7 @@ pub fn record(
         log::topic(
             outcome.level(),
             &topic(name),
-            &style::clean(&outcome.said(name)),
+            &report_text(name, outcome, before.as_ref(), entry),
         );
         state.services.insert(name.clone(), entry.clone());
     }

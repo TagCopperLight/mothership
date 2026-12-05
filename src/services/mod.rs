@@ -54,6 +54,8 @@ pub struct Image {
     #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]
+    pub dockerfile: Option<String>,
+    #[serde(default)]
     pub recipe: bool,
     #[serde(default, deserialize_with = "port::by_network")]
     pub ports: Vec<Published>,
@@ -108,6 +110,20 @@ impl Image {
         }
         if self.recipe && self.repo.is_some() {
             bail!("{} comes either from a recipe or from a repo", self.image);
+        }
+        if let Some(dockerfile) = &self.dockerfile {
+            if self.repo.is_none() {
+                bail!("{} sets dockerfile without a repo", self.image);
+            }
+            let valid = !dockerfile.is_empty()
+                && !dockerfile.starts_with('/')
+                && !dockerfile.bytes().any(|b| b.is_ascii_control())
+                && Path::new(dockerfile)
+                    .components()
+                    .all(|component| matches!(component, std::path::Component::Normal(_)));
+            if !valid {
+                bail!("{dockerfile:?} isn't a relative Dockerfile path inside the repo");
+            }
         }
         if let Some(health) = &self.health {
             health.validate()?;

@@ -14,7 +14,7 @@ use crate::{
     trust::sign,
     trust::verify,
     util::file,
-    util::http::{self, Curl, Http, Request},
+    util::http::{Curl, Http, Request},
     util::log::{self, Level},
 };
 use anyhow::{Context, Result, bail};
@@ -24,9 +24,13 @@ use state::State;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const TIP: &str = "refs/probe/main";
+const RETRY_ATTEMPTS: usize = 3;
+const RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+const KNOWN_HOSTS_EVERY: u64 = 24 * 60 * 60;
 
 struct Setting {
     credentials: PathBuf,
@@ -52,18 +56,50 @@ pub fn run() -> Result<()> {
     let setting = setting()?;
     let path = setting.state.join(state::FILE);
     let mut state = State::load(&path)?;
-    let result = round(&setting, &mut state);
+    let result = retry(RETRY_ATTEMPTS, std::thread::sleep, || {
+        let mut attempt = state.clone();
+        let ran = round(&setting, &mut attempt);
+        if ran.is_ok() {
+            state = attempt;
+        }
+        ran
+    });
     state.problem = result.as_ref().err().map(|e| format!("{e:#}"));
     state.save(&path)?;
     result
 }
 
+fn retry<F, S>(attempts: usize, mut pause: S, mut run: F) -> Result<()>
+where
+    F: FnMut() -> Result<()>,
+    S: FnMut(Duration),
+{
+    let mut last = Ok(());
+    for attempt in 1..=attempts {
+        match run() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last = Err(error);
+                if attempt < attempts {
+                    pause(RETRY_COOLDOWN);
+                }
+            }
+        }
+    }
+    last
+}
+
 fn round(setting: &Setting, state: &mut State) -> Result<()> {
+    let now = crate::util::time::now()?;
+    let credential = |name: &str| file::read(&setting.credentials.join(name));
+    let token = credential(unit::GITHUB_TOKEN)?
+        .map(|bytes| Ok::<_, anyhow::Error>(String::from_utf8(bytes)?.trim().to_owned()))
+        .transpose()?;
     let dir = setting.state.join("fleet.git");
     let ssh = format!(
         "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}",
         setting.credentials.join(unit::SSH).display(),
-        known_hosts(setting)?.display()
+        known_hosts(setting, state, token.as_deref(), now)?.display()
     );
     let git = Git::at(&dir).with_env("GIT_SSH_COMMAND", ssh);
     if !dir.exists() {
@@ -89,9 +125,7 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         );
     }
     let watched = watched(&git, &tip)?;
-    let credential = |name: &str| file::read(&setting.credentials.join(name));
     let registry = Client::new(Box::new(Curl), credential(unit::LOGINS)?.as_deref())?;
-    let now = crate::util::time::now()?;
     let round = plan::Round::at(state, now);
     let verify = |item: &Watched, pin: &Pin| match recipe::built_from(
         &git,
@@ -118,17 +152,33 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
     let noticed = state.notices.clone();
     plan::keep_notices(state, &keys);
     let found = plan::plan(&watched, &registry, state, now, round, &verify);
-    let released = releases::plan(&watched_releases, &http::get, state, now, round);
+    let releases_get = |url: &str| -> Result<Vec<u8>> {
+        let mut headers = vec![
+            "Accept: application/vnd.github+json".to_owned(),
+            "X-GitHub-Api-Version: 2022-11-28".to_owned(),
+            "User-Agent: mothership-probe".to_owned(),
+        ];
+        if let Some(token) = token.as_deref() {
+            headers.push(format!("Authorization: Bearer {token}"));
+        }
+        Ok(Curl
+            .send(&Request {
+                method: "GET",
+                url,
+                headers,
+                body: None,
+            })?
+            .ok(url)?
+            .body)
+    };
+    let released = releases::plan(&watched_releases, &releases_get, state, now, round);
     report_majors(&noticed, &state.notices);
     let mut failures = found.failures;
     failures.extend(released.failures);
     if round == plan::Round::Everything
-        && let Some(token) = credential(unit::GITHUB_TOKEN)?
+        && let Some(token) = token.clone()
     {
-        let github = rebuild::GitHub {
-            http: &Curl,
-            token: String::from_utf8(token)?.trim().to_owned(),
-        };
+        let github = rebuild::GitHub { http: &Curl, token };
         let done = rebuild::ask(&github, &registry, &watched, fleet_repo.as_deref(), state);
         for asked in done.asked {
             log::info(&format!(
@@ -187,45 +237,94 @@ fn report_majors(before: &BTreeMap<String, String>, after: &BTreeMap<String, Str
 }
 
 fn report_updates(updates: &[Update], released: &[releases::Update], commit: &str) {
-    let moves = updates
-        .iter()
-        .map(|u| {
-            (
-                plan::key(&u.service, &u.name),
-                &u.from.version,
-                &u.to.version,
-            )
-        })
-        .chain(
-            released
-                .iter()
-                .map(|u| (releases::key(&u.folder, &u.name), &u.from, &u.to)),
-        );
-    for (key, from, to) in moves {
-        log::topic(
-            Level::Info,
-            &format!("probe/updates/{key}"),
-            &format!("{key} moved from {from} to {to} in {}", short(commit)),
-        );
-    }
+    log::topic(
+        Level::Info,
+        "probe/updates",
+        &format_updates(updates, released, commit),
+    );
 }
 
-fn known_hosts(setting: &Setting) -> Result<PathBuf> {
+fn format_updates(updates: &[Update], released: &[releases::Update], commit: &str) -> String {
+    let summary = match (updates, released) {
+        ([only], []) => match only.from.version == only.to.version {
+            true => format!(
+                "Refreshed {} {} ({} digest)",
+                only.service, only.name, only.to.version
+            ),
+            false => format!(
+                "Updated {} {} ({} → {})",
+                only.service, only.name, only.from.version, only.to.version
+            ),
+        },
+        ([], [only]) => match only.from == only.to {
+            true => format!("Refreshed {} release ({} hashes)", only.name, only.to),
+            false => format!(
+                "Updated {} release ({} → {})",
+                only.name, only.from, only.to
+            ),
+        },
+        _ => {
+            let counts: Vec<String> = [(updates.len(), "image"), (released.len(), "release")]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| crate::util::style::count(n, what))
+                .collect();
+            format!("Updated {}", counts.join(" and "))
+        }
+    };
+    let mut lines = vec![format!("Commit: {}", short(commit))];
+    for u in updates {
+        let change = match u.from.version == u.to.version {
+            true => format!("{} (digest refreshed)", u.to.version),
+            false => format!("{} → {}", u.from.version, u.to.version),
+        };
+        lines.push(format!("{} {}: {change}", u.service, u.name));
+    }
+    for u in released {
+        let change = match u.from == u.to {
+            true => format!("{} (hashes refreshed)", u.to),
+            false => format!("{} → {}", u.from, u.to),
+        };
+        lines.push(format!("{}/{}: {change}", u.folder, u.name));
+    }
+    format!("{summary}\n\n{}", lines.join("\n"))
+}
+
+fn known_hosts(
+    setting: &Setting,
+    state: &mut State,
+    token: Option<&str>,
+    now: u64,
+) -> Result<PathBuf> {
     if github::repo(&setting.fleet).is_none() {
         return Ok(PathBuf::from("/dev/null"));
     }
-    let response = Curl
+    let path = setting.state.join("known_hosts");
+    if path.exists() && now.saturating_sub(state.known_hosts_checked) < KNOWN_HOSTS_EVERY {
+        return Ok(path);
+    }
+    let mut headers = vec!["User-Agent: mothership-probe".to_owned()];
+    if let Some(token) = token {
+        headers.push(format!("Authorization: Bearer {token}"));
+    }
+    let fetched = Curl
         .send(&Request {
             method: "GET",
             url: github::META,
-            headers: vec!["User-Agent: mothership-probe".to_owned()],
+            headers,
             body: None,
-        })?
-        .ok("GitHub's metadata")?;
-    let lines = github::known_hosts(&response.body)?;
-    let path = setting.state.join("known_hosts");
-    file::write(&path, format!("{}\n", lines.join("\n")).as_bytes(), 0o644)?;
-    Ok(path)
+        })
+        .and_then(|response| response.ok("GitHub's metadata"))
+        .and_then(|response| github::known_hosts(&response.body));
+    match fetched {
+        Ok(lines) => {
+            file::write(&path, format!("{}\n", lines.join("\n")).as_bytes(), 0o644)?;
+            state.known_hosts_checked = now;
+            Ok(path)
+        }
+        Err(_) if path.exists() => Ok(path),
+        Err(error) => Err(error),
+    }
 }
 
 fn root_checked() -> Result<String> {

@@ -16,6 +16,7 @@ enum Group {
 pub struct Applied {
     updated: Option<String>,
     groups: Vec<(Option<String>, &'static str, Group)>,
+    details: Vec<String>,
 }
 
 impl Applied {
@@ -25,12 +26,22 @@ impl Applied {
 
     pub fn add(&mut self, fleet: &Fleet, reverts: &[Owned]) {
         for (member, revert) in reverts {
+            if revert.reported_separately() {
+                continue;
+            }
             let owner = member.map(|i| fleet.members[i].user().name.clone());
             self.push(owner, revert.done());
         }
     }
 
     fn push(&mut self, owner: Option<String>, done: Done) {
+        if let Some(detail) = &done.detail {
+            let entry = match &owner {
+                Some(user) => format!("{user}: {} {detail}", done.verb),
+                None => format!("{} {detail}", capitalize(done.verb)),
+            };
+            self.details.push(entry);
+        }
         for (o, verb, group) in &mut self.groups {
             if *o != owner || *verb != done.verb {
                 continue;
@@ -82,9 +93,18 @@ impl Applied {
         (!line.is_empty()).then_some(line)
     }
 
+    pub fn message(&self) -> Option<String> {
+        let line = self.line()?;
+        if self.details.is_empty() {
+            Some(line)
+        } else {
+            Some(format!("{line}\n\n{}", self.details.join("\n")))
+        }
+    }
+
     pub fn write(&self) {
-        if let Some(line) = self.line() {
-            log::journal(Level::Info, TOPIC, &line);
+        if let Some(message) = self.message() {
+            log::journal(Level::Info, TOPIC, &message);
         }
     }
 }

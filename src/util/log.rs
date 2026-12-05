@@ -44,7 +44,8 @@ fn write(level: Level, topic: Option<&str>, text: &str) {
     if !under_systemd {
         match level {
             Level::Error => eprintln!("Error: {text}"),
-            Level::Warn | Level::Info => println!("{text}"),
+            Level::Warn => println!("{text}"),
+            Level::Info => println!("{}", text.lines().next().unwrap_or(text)),
         }
     }
     if !under_systemd && (topic.is_none() || !Path::new(SOCKET).exists()) {

@@ -28,6 +28,7 @@ pub enum What {
 pub struct Done {
     pub verb: &'static str,
     pub what: What,
+    pub detail: Option<String>,
 }
 
 pub enum Revert {
@@ -137,11 +138,20 @@ impl Revert {
     }
 
     pub fn done(&self) -> Done {
-        let (verb, what) = match self {
+        let (verb, what, detail) = match self {
             Revert::Machine(change) => change.done(),
             Revert::User(change) => change.done(),
         };
-        Done { verb, what }
+        Done { verb, what, detail }
+    }
+
+    pub fn reported_separately(&self) -> bool {
+        matches!(
+            self,
+            Revert::Machine(Machine::Container(
+                services::Action::Deploy(_) | services::Action::Remove(_)
+            )) | Revert::Machine(Machine::Binary(Binary::Write(_)))
+        )
     }
 
     pub fn writes_fleet_version(&self) -> bool {
@@ -155,55 +165,76 @@ impl Revert {
 }
 
 impl Machine {
-    fn done(&self) -> (&'static str, What) {
+    fn done(&self) -> (&'static str, What, Option<String>) {
         let named = |name: &str| What::Named(name.to_string());
         let path = |path: &Path| What::Named(path.display().to_string());
+        let detail = |path: &Path| Some(path.display().to_string());
         match self {
-            Machine::Install(name) => ("installed", named(name)),
-            Machine::Uninstall(name) => ("uninstalled", named(name)),
-            Machine::Etc(Etc::Write(_)) => ("wrote", What::Counted("/etc file")),
-            Machine::Etc(Etc::Restore { .. }) => ("restored", What::Counted("/etc file")),
-            Machine::Etc(Etc::Delete(_)) => ("deleted", What::Counted("/etc file")),
-            Machine::Binary(Binary::Write(file)) => ("downloaded", path(file)),
-            Machine::Binary(Binary::Delete(file)) => ("deleted", path(file)),
-            Machine::Unit(unit) => unit.done(),
-            Machine::CreateUser { name, .. } => ("created user", named(name)),
+            Machine::Install(name) => ("installed", named(name), None),
+            Machine::Uninstall(name) => ("uninstalled", named(name), None),
+            Machine::Etc(Etc::Write(p)) => ("wrote", What::Counted("/etc file"), detail(p)),
+            Machine::Etc(Etc::Restore { path: p, .. }) => {
+                ("restored", What::Counted("/etc file"), detail(p))
+            }
+            Machine::Etc(Etc::Delete(p)) => ("deleted", What::Counted("/etc file"), detail(p)),
+            Machine::Binary(Binary::Write(file)) => ("downloaded", path(file), None),
+            Machine::Binary(Binary::Delete(file)) => ("deleted", path(file), None),
+            Machine::Unit(unit) => {
+                let (verb, what) = unit.done();
+                (verb, what, None)
+            }
+            Machine::CreateUser { name, .. } => ("created user", named(name), None),
             Machine::Container(action) => match action {
-                services::Action::Setup => ("set up the services account", What::Whole),
-                services::Action::Teardown => ("removed the services", What::Whole),
-                services::Action::Deploy(name) => ("deployed", named(name)),
-                services::Action::Remove(name) => ("removed service", named(name)),
-                services::Action::Start(name) => ("started", named(name)),
-                services::Action::RemoveContainer(name) => ("removed container", named(name)),
-                services::Action::RemoveLink(name) => ("removed network", named(name)),
-                services::Action::Overwrite { .. } => ("wrote", What::Counted("service file")),
-                services::Action::Probe => ("installed the probe", What::Whole),
-                services::Action::Unprobe => ("removed the probe", What::Whole),
-                services::Action::Login => ("wrote the registry login", What::Whole),
+                services::Action::Setup => ("set up the services account", What::Whole, None),
+                services::Action::Teardown => ("removed the services", What::Whole, None),
+                services::Action::Deploy(name) => ("deployed", named(name), None),
+                services::Action::Remove(name) => ("removed service", named(name), None),
+                services::Action::Start(name) => ("started", named(name), None),
+                services::Action::RemoveContainer(name) => ("removed container", named(name), None),
+                services::Action::RemoveLink(name) => ("removed network", named(name), None),
+                services::Action::Overwrite { service, file } => (
+                    "wrote",
+                    What::Counted("service file"),
+                    Some(format!("{service}/{}", file.display())),
+                ),
+                services::Action::Probe => ("installed the probe", What::Whole, None),
+                services::Action::Unprobe => ("removed the probe", What::Whole, None),
+                services::Action::Login => ("wrote the registry login", What::Whole, None),
             },
-            Machine::Applying(Applying::Automatic) => ("turned automatic apply on", What::Whole),
-            Machine::Applying(Applying::Manual) => ("turned automatic apply off", What::Whole),
+            Machine::Applying(Applying::Automatic) => {
+                ("turned automatic apply on", What::Whole, None)
+            }
+            Machine::Applying(Applying::Manual) => {
+                ("turned automatic apply off", What::Whole, None)
+            }
         }
     }
 }
 
 impl User {
-    fn done(&self) -> (&'static str, What) {
+    fn done(&self) -> (&'static str, What, Option<String>) {
         let named = |name: &str| What::Named(name.to_string());
         match self {
-            User::Shell(shell) => ("set the login shell to", named(shell)),
-            User::Join(group) => ("joined", named(group)),
-            User::Leave(group) => ("left", named(group)),
-            User::Linger(true) => ("turned lingering on", What::Whole),
-            User::Linger(false) => ("turned lingering off", What::Whole),
-            User::Unit(unit) => unit.done(),
-            User::InstallTool { tool, .. } => ("installed", named(tool.name())),
-            User::ReinstallTool { tool, .. } => ("reinstalled", named(tool.name())),
-            User::UninstallTool { name, .. } => ("uninstalled", named(name)),
-            User::RunInstaller(name) => ("ran installer", named(name)),
-            User::InitChezmoi => ("wrote the chezmoi config", What::Whole),
-            User::ApplyFile { .. } => ("wrote", What::Counted("file")),
-            User::ResetDconf(section) => ("reset dconf", named(section)),
+            User::Shell(shell) => ("set the login shell to", named(shell), None),
+            User::Join(group) => ("joined", named(group), None),
+            User::Leave(group) => ("left", named(group), None),
+            User::Linger(true) => ("turned lingering on", What::Whole, None),
+            User::Linger(false) => ("turned lingering off", What::Whole, None),
+            User::Unit(unit) => {
+                let (verb, what) = unit.done();
+                (verb, what, None)
+            }
+            User::InstallTool { tool, .. } => ("installed", named(tool.name()), None),
+            User::ReinstallTool { tool, .. } => ("reinstalled", named(tool.name()), None),
+            User::UninstallTool { name, .. } => ("uninstalled", named(name), None),
+            User::RunInstaller(name) => ("ran installer", named(name), None),
+            User::InitChezmoi => ("wrote the chezmoi config", What::Whole, None),
+            User::ApplyFile { path, .. } => (
+                "wrote",
+                What::Counted("file"),
+                Some(path.display().to_string()),
+            ),
+            User::ResetDconf(section) => ("reset dconf", named(section), None),
         }
     }
 

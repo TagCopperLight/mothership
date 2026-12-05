@@ -71,6 +71,7 @@ fn a_base_with_a_new_digest_asks_the_project_to_rebuild_its_version() {
             version: "1.2.0".into(),
             digest: format!("sha256:{}", "1".repeat(64)),
             repo: Some("me/app".into()),
+            dockerfile: None,
             recipe: false,
             ports: Vec::new(),
             callers: Default::default(),
@@ -117,7 +118,7 @@ fn a_release_tag_may_leave_out_the_v() {
         token: "t".into(),
     };
     assert_eq!(
-        github.dockerfile("me/app", "1.2.0").unwrap(),
+        github.dockerfile("me/app", "Dockerfile", "1.2.0").unwrap(),
         "FROM debian:13\n"
     );
     let missing = Fake {
@@ -128,9 +129,14 @@ fn a_release_tag_may_leave_out_the_v() {
         http: &missing,
         token: "t".into(),
     };
-    let err = format!("{:#}", github.dockerfile("me/app", "1.2.0").unwrap_err());
+    let err = format!(
+        "{:#}",
+        github
+            .dockerfile("me/app", "docker/web.Dockerfile", "1.2.0")
+            .unwrap_err()
+    );
     assert!(
-        err.contains("no Dockerfile at a tag v1.2.0 or 1.2.0"),
+        err.contains("no docker/web.Dockerfile at a tag v1.2.0 or 1.2.0"),
         "{err}"
     );
 }
@@ -168,6 +174,7 @@ fn a_recipe_whose_base_changes_asks_the_fleet_to_rebuild_it() {
             version: "2.8.4".into(),
             digest: format!("sha256:{}", "1".repeat(64)),
             repo: None,
+            dockerfile: None,
             recipe: true,
             ports: Vec::new(),
             callers: Default::default(),
@@ -197,4 +204,76 @@ fn a_recipe_whose_base_changes_asks_the_fleet_to_rebuild_it() {
         sent[0].1,
         "https://api.github.com/repos/me/fleet/dispatches"
     );
+}
+
+#[test]
+fn a_repo_image_can_name_a_custom_dockerfile_path() {
+    let base_a = Arc::new(Mutex::new(format!("sha256:{}", "a".repeat(64))));
+    let base_b = Arc::new(Mutex::new(format!("sha256:{}", "c".repeat(64))));
+    let fake = Fake {
+        sent: Arc::default(),
+        answer: Box::new(|_, url, _| {
+            if url.contains("/contents/docker/Dockerfile?ref=v1.2.0") {
+                return response(200, &[], "FROM debian:13\n");
+            }
+            if url.contains("/contents/docker/web.Dockerfile?ref=v1.2.0") {
+                return response(200, &[], "FROM alpine:3.21\n");
+            }
+            if url.ends_with("/dispatches") {
+                return response(204, &[], "");
+            }
+            response(404, &[], "{}")
+        }),
+    };
+    let registry = Client::new(
+        Box::new(Fake {
+            sent: Arc::default(),
+            answer: Box::new({
+                let base_a = base_a.clone();
+                let base_b = base_b.clone();
+                move |_, url, _| {
+                    let digest = match url.contains("alpine") {
+                        true => base_b.lock().unwrap().clone(),
+                        false => base_a.lock().unwrap().clone(),
+                    };
+                    response(200, &[("Docker-Content-Digest", &digest)], "")
+                }
+            }),
+        }),
+        None,
+    )
+    .unwrap();
+    let github = GitHub {
+        http: &fake,
+        token: "t".into(),
+    };
+    let make = |service: &str, name: &str, dockerfile: &str| Watched {
+        service: service.into(),
+        name: name.into(),
+        image: Image {
+            image: format!("ghcr.io/me/{name}"),
+            version: "1.2.0".into(),
+            digest: format!("sha256:{}", "1".repeat(64)),
+            repo: Some("me/psst".into()),
+            dockerfile: Some(dockerfile.into()),
+            recipe: false,
+            ports: Vec::new(),
+            callers: Default::default(),
+            health: None,
+        },
+        dockerfile: None,
+    };
+    let watched = [
+        make("server/psst", "server", "docker/Dockerfile"),
+        make("server/psst-web", "web", "docker/web.Dockerfile"),
+    ];
+    let mut state = State::default();
+    let first = ask(&github, &registry, &watched, None, &mut state);
+    assert!(first.failures.is_empty(), "{:?}", first.failures);
+    assert!(first.asked.is_empty());
+
+    *base_b.lock().unwrap() = format!("sha256:{}", "d".repeat(64));
+    let second = ask(&github, &registry, &watched, None, &mut state);
+    assert!(second.failures.is_empty(), "{:?}", second.failures);
+    assert_eq!(second.asked, ["me/psst (docker/web.Dockerfile) 1.2.0"]);
 }

@@ -34,7 +34,7 @@ flowchart LR
 
 When another mothership command holds the lock, such as a review, the timer waits for the next minute. The service answers yes to every question apply asks, and writes what it did and why it failed to the journal. With `manual`, apply removes the service and the timer, and nothing runs until someone runs `sudo mothership apply`.
 
-An apply that changes something writes one line to the journal, even when run by hand, with the topic `apply` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)), so a follower hears about a machine changing on its own. The line lists everything the run changed, such as "Updated mothership to 2.1.0; wrote 3 /etc files; installed psst. For tag: wrote 2 files". It doesn't reach the terminal, which showed the changes before they were applied.
+An apply that changes something beyond individually-reported services and releases writes an entry to the journal, even when run by hand, with the topic `apply` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)), so a follower hears about a machine changing on its own. The first line lists what the run changed (such as "Updated mothership to 2.1.0; wrote 3 /etc files; installed psst. For tag: wrote 2 files"), followed by a multiline body listing the exact paths written, restored or deleted. It doesn't reach the terminal, which showed the changes before they were applied.
 
 Apply fetches the fleet, checks the new commits' signatures ([TRUST](TRUST.md)), and moves the machine's `main` forward. When the machine's `main` and the remote's have split, it stops and says so. Without a network, apply and scan work from the last fleet the machine fetched.
 

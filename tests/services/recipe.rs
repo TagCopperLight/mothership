@@ -8,6 +8,7 @@ fn caddy() -> Image {
         version: "2.8.4".into(),
         digest: String::new(),
         repo: None,
+        dockerfile: None,
         recipe: true,
         ports: Vec::new(),
         callers: Default::default(),

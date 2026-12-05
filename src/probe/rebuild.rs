@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 const API: &str = "https://api.github.com";
 const EVENT: &str = "rebuild";
+const DEFAULT_DOCKERFILE: &str = "Dockerfile";
 
 pub struct GitHub<'a> {
     pub http: &'a dyn Http,
@@ -23,10 +24,10 @@ impl GitHub<'_> {
         ]
     }
 
-    fn dockerfile(&self, repo: &str, version: &str) -> Result<String> {
+    fn dockerfile(&self, repo: &str, path: &str, version: &str) -> Result<String> {
         let number = version.strip_prefix('v').unwrap_or(version);
         for tag in [format!("v{number}"), number.to_owned()] {
-            let url = format!("{API}/repos/{repo}/contents/Dockerfile?ref={tag}");
+            let url = format!("{API}/repos/{repo}/contents/{path}?ref={tag}");
             let response = self.http.send(&Request {
                 method: "GET",
                 url: &url,
@@ -36,10 +37,10 @@ impl GitHub<'_> {
             if response.status == 404 {
                 continue;
             }
-            let response = response.ok(&format!("{repo}'s Dockerfile at {tag}"))?;
+            let response = response.ok(&format!("{repo}'s {path} at {tag}"))?;
             return String::from_utf8(response.body).context("a Dockerfile that isn't text");
         }
-        bail!("{repo} has no Dockerfile at a tag v{number} or {number}")
+        bail!("{repo} has no {path} at a tag v{number} or {number}")
     }
 
     fn dispatch(&self, repo: &str, payload: serde_json::Value) -> Result<()> {
@@ -136,15 +137,29 @@ pub fn ask(
                 },
                 Ok(dockerfile.clone()),
             ),
-            (None, Some(repo), _) => (
-                Rebuild {
-                    repo,
-                    key: format!("{repo}@{version}"),
-                    shown: format!("{repo} {version}"),
-                    payload: serde_json::json!({ "version": version }),
-                },
-                github.dockerfile(repo, version),
-            ),
+            (None, Some(repo), _) => {
+                let path = item
+                    .image
+                    .dockerfile
+                    .as_deref()
+                    .unwrap_or(DEFAULT_DOCKERFILE);
+                let (key, shown) = match path == DEFAULT_DOCKERFILE {
+                    true => (format!("{repo}@{version}"), format!("{repo} {version}")),
+                    false => (
+                        format!("{repo}:{path}@{version}"),
+                        format!("{repo} ({path}) {version}"),
+                    ),
+                };
+                (
+                    Rebuild {
+                        repo,
+                        key,
+                        shown,
+                        payload: serde_json::json!({ "version": version }),
+                    },
+                    github.dockerfile(repo, path, version),
+                )
+            }
             _ => continue,
         };
         let result = dockerfile.and_then(|text| ask_one(github, registry, &text, &rebuild, state));
