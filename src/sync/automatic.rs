@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const SERVICE: &str = "/etc/systemd/system/mothership-apply.service";
+pub const SERVICE_NAME: &str = "mothership-apply.service";
+pub const POLL_SERVICE: &str = "/etc/systemd/system/mothership-poll.service";
 pub const TIMER: &str = "/etc/systemd/system/mothership-apply.timer";
 pub const TIMER_NAME: &str = "mothership-apply.timer";
 const ENABLED: &str = "/etc/systemd/system/timers.target.wants/mothership-apply.timer";
@@ -19,27 +21,41 @@ const STATE: &str = "/var/lib/mothership/automatic.json";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const RETRY_AFTER: u64 = 3600;
 const TIMER_TEXT: &str = "[Unit]\nDescription=Check the fleet every minute\n\n[Timer]\n\
-    OnCalendar=minutely\n\n[Install]\nWantedBy=timers.target\n";
+    OnCalendar=minutely\nUnit=mothership-poll.service\n\n[Install]\nWantedBy=timers.target\n";
 
 fn service() -> String {
     format!(
         "[Unit]\nDescription=Apply the fleet when it changes\nAfter=network-online.target\n\
-         Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart={} poll\n",
+         Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart={} poll --apply\n",
         update::BINARY
     )
 }
 
-pub fn known() -> [PathBuf; 2] {
-    [PathBuf::from(SERVICE), PathBuf::from(TIMER)]
+fn poll_service() -> String {
+    format!(
+        "[Unit]\nDescription=Check whether the fleet needs applying\nAfter=network-online.target\n\
+         Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart={} poll --trigger\n",
+        update::BINARY
+    )
+}
+
+pub fn known() -> [PathBuf; 3] {
+    [
+        PathBuf::from(SERVICE),
+        PathBuf::from(POLL_SERVICE),
+        PathBuf::from(TIMER),
+    ]
 }
 
 pub fn items(fleet: &Fleet) -> Result<Vec<Item>> {
     let service_text = file::read_if_any(Path::new(SERVICE))?;
+    let poll_text = file::read_if_any(Path::new(POLL_SERVICE))?;
     let timer_text = file::read_if_any(Path::new(TIMER))?;
-    let present = service_text.is_some() || timer_text.is_some();
+    let present = service_text.is_some() || poll_text.is_some() || timer_text.is_some();
     let change = match fleet.applying {
         Applying::Automatic
             if service_text.as_deref() == Some(service().as_str())
+                && poll_text.as_deref() == Some(poll_service().as_str())
                 && timer_text.as_deref() == Some(TIMER_TEXT)
                 && Path::new(ENABLED).exists() =>
         {
@@ -69,6 +85,7 @@ pub fn set(applying: Applying) -> Result<()> {
     match applying {
         Applying::Automatic => {
             file::write(Path::new(SERVICE), service().as_bytes(), 0o644)?;
+            file::write(Path::new(POLL_SERVICE), poll_service().as_bytes(), 0o644)?;
             file::write(Path::new(TIMER), TIMER_TEXT.as_bytes(), 0o644)?;
             cmd::root("systemctl", &["daemon-reload"])?;
             cmd::root("systemctl", &["enable", "--now", "--", TIMER_NAME])
@@ -78,6 +95,7 @@ pub fn set(applying: Applying) -> Result<()> {
                 cmd::root("systemctl", &["disable", "--now", "--", TIMER_NAME])?;
             }
             file::remove_if_found(Path::new(SERVICE))?;
+            file::remove_if_found(Path::new(POLL_SERVICE))?;
             file::remove_if_found(Path::new(TIMER))?;
             cmd::root("systemctl", &["daemon-reload"])
         }
@@ -111,7 +129,7 @@ pub struct Due {
     remote: Option<String>,
 }
 
-pub fn due(admin: &User) -> Result<Option<Due>> {
+pub fn current(admin: &User) -> Result<Due> {
     let mut state: State = file::read_json(Path::new(STATE))?;
     let boot = std::fs::read_to_string(BOOT_ID)
         .with_context(|| format!("reading {BOOT_ID}"))?
@@ -136,14 +154,26 @@ pub fn due(admin: &User) -> Result<Option<Due>> {
                 None
             }
         };
-    if !state.due(&boot, remote.as_deref(), time::now()?) {
-        return Ok(None);
-    }
-    Ok(Some(Due {
+    Ok(Due {
         state,
         boot,
         remote,
-    }))
+    })
+}
+
+pub fn due(admin: &User) -> Result<Option<Due>> {
+    let current = current(admin)?;
+    if !current
+        .state
+        .due(&current.boot, current.remote.as_deref(), time::now()?)
+    {
+        return Ok(None);
+    }
+    Ok(Some(current))
+}
+
+pub fn start_apply() -> Result<()> {
+    cmd::root("systemctl", &["start", "--no-block", "--", SERVICE_NAME])
 }
 
 impl Due {
