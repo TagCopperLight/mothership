@@ -80,7 +80,9 @@ fn main() -> ExitCode {
     }
     let result = match &args[..] {
         [probe] if probe == "probe" => probe::run(),
-        [command] if command == "poll" => poll(),
+        [command] if command == "poll" => poll(Poll::Run),
+        [command, flag] if command == "poll" && flag == "--trigger" => poll(Poll::Trigger),
+        [command, flag] if command == "poll" && flag == "--apply" => poll(Poll::Apply),
         [start, interface @ ..] if start == "start" && interface.len() <= 1 => {
             start_services(interface.first().map(String::as_str))
         }
@@ -171,19 +173,37 @@ fn print_refused(commit: &trust::verify::Refused) {
     );
 }
 
-fn poll() -> anyhow::Result<()> {
+enum Poll {
+    Run,
+    Trigger,
+    Apply,
+}
+
+fn poll(mode: Poll) -> anyhow::Result<()> {
     if !system::user::is_root() {
         bail!("mothership poll runs as root, from its timer");
     }
-    let Some(_lock) = lock()? else {
-        return Ok(());
+    let lock = match mode {
+        Poll::Apply => wait_for_lock()?,
+        Poll::Run | Poll::Trigger => match lock()? {
+            Some(lock) => lock,
+            None => return Ok(()),
+        },
     };
     package::aur::NoPassword::remove_leftover()?;
     checkout::require_admin_sudo()?;
     let admin = checkout::admin()?;
-    let Some(due) = sync::automatic::due(&admin)? else {
-        return Ok(());
+    let due = match mode {
+        Poll::Apply => sync::automatic::current(&admin)?,
+        Poll::Run | Poll::Trigger => match sync::automatic::due(&admin)? {
+            Some(due) => due,
+            None => return Ok(()),
+        },
     };
+    if matches!(mode, Poll::Trigger) {
+        drop(lock);
+        return sync::automatic::start_apply();
+    }
     let applied = fleet_sync::sync(&admin, Remote::Fetch).and_then(|synced| {
         if let Some(commit) = &synced.refused {
             print_refused(commit);

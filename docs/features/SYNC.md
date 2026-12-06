@@ -26,13 +26,13 @@ flowchart LR
 
 ### Fleet to machine: apply
 
-`mothership.toml` sets `apply = "automatic"` or `apply = "manual"`, and mothership refuses a fleet without it. With `automatic`, apply installs a service and a timer on each machine, which run apply as root, since installing packages needs it. Every minute, the timer asks the git host for the remote's `main`, which costs one small request, and applies:
+`mothership.toml` sets `apply = "automatic"` or `apply = "manual"`, and mothership refuses a fleet without it. With `automatic`, apply installs a timer and two services on each machine, which run as root, since installing packages needs it. Every minute, the timer runs `mothership-poll.service`, which asks the git host for the remote's `main` (one small request) and starts `mothership-apply.service` only when an apply is due:
 
 - when that commit differs from the last one it tried, so a push lands within a minute, and a machine whose network comes back catches up at the next check;
 - when the machine has started since its last apply, so a service an interrupted update left stopped comes back ([SERVICES](SERVICES.md));
 - an hour after a failed apply, so a passing problem such as a registry that was down doesn't wait for the next push.
 
-When another mothership command holds the lock, such as a review, the timer waits for the next minute. The service answers yes to every question apply asks, and writes what it did and why it failed to the journal. With `manual`, apply removes the service and the timer, and nothing runs until someone runs `sudo mothership apply`.
+When another mothership command holds the lock, such as a review, or during the failure backoff window, `mothership-poll.service` exits without starting `mothership-apply.service`, so a failed apply stays failed until a later apply succeeds. `mothership-apply.service` answers yes to every question apply asks, and writes what it did and why it failed to the journal. With `manual`, apply removes the services and the timer, and nothing runs until someone runs `sudo mothership apply`.
 
 An apply that changes something beyond individually-reported services and releases writes an entry to the journal, even when run by hand, with the topic `apply` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)), so a follower hears about a machine changing on its own. The first line lists what the run changed (such as "Updated mothership to 2.1.0; wrote 3 /etc files; installed psst. For tag: wrote 2 files"), followed by a multiline body listing the exact paths written, restored or deleted. It doesn't reach the terminal, which showed the changes before they were applied.
 
