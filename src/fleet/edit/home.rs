@@ -7,6 +7,7 @@ use crate::{
     home::chezmoi::{self, ENCRYPTED, TEMPLATE},
     home::pref,
     home::snapshot::Snapshot,
+    home::template,
     secrets::{AGE, Storage},
     sync::preview::Seen,
     system::user::User,
@@ -59,8 +60,9 @@ pub fn update(
         .file_name()
         .context("the source has no name")?
         .to_string_lossy();
-    if name.ends_with(TEMPLATE) {
-        bail!("{} is a template, edit it by hand", source.display());
+    let is_template = name.ends_with(TEMPLATE);
+    if is_template && storage == Storage::Encrypted {
+        bail!("{} is a template: encrypt it by hand", source.display());
     }
     let clear = !name.starts_with(ENCRYPTED);
     let link = fs::symlink_metadata(&source)?.is_symlink();
@@ -78,7 +80,17 @@ pub fn update(
         trust::Readers::new(prompt).approve(fleet, &source)?;
     }
     let snapshot = taken(member, path, seen)?;
-    if link {
+    if is_template {
+        let file = match link {
+            true => homes::target(&fleet.dir, &source)?,
+            false => source.clone(),
+        };
+        let text =
+            fs::read_to_string(&file).with_context(|| format!("reading {}", source.display()))?;
+        let shown = source.strip_prefix(&fleet.dir).unwrap_or(&source);
+        let edited = template::edit(&root, &snapshot, path, shown, &text)?;
+        file::write(&file, edited.as_bytes(), FILE_MODE)?;
+    } else if link {
         update_shared(fleet, &root, &snapshot, &source, path)?;
     } else if storage == Storage::Clear {
         let args = [OsStr::new("re-add"), path.as_os_str()];

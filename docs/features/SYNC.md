@@ -78,6 +78,8 @@ A new or deleted folder is one question, and adding or reverting it first says h
 
 Review offers **add** only when the fleet can rebuild the item: a tool must come from a registry, a git branch, or an installer: a command the user lists that creates it. Otherwise it says why.
 
+When a home file comes from a chezmoi template, **add** saves the edit into the template if it only touches the template's plain text: lines that lie wholly outside every `{{ }}` part. Review puts a marker on each plain line, renders the template with chezmoi, and so learns which line of the file each plain line wrote. A line a `range` repeats, or one a `{{-`/`-}}` trim joins to another, belongs to no plain line. Each changed or deleted line must come from consecutive plain lines, a new line must sit between two lines from adjacent plain lines, and new text can't hold `{{`. The edited template must render to the machine's file byte for byte. Otherwise review leaves the template alone and the owner edits it by hand, as for a template that sets its own delimiters.
+
 A package no repository has, such as a driver built from its own repo, is refused too. The owner lists it by hand in the type's `built_packages`, with a comment saying where it comes from. Apply never installs it, and scan says when a machine lacks it.
 
 `mothership scan --json` prints the differences with a digest of the state they describe, and `mothership review --answers <file>` takes the answers from a file, refusing them when the machine no longer matches the digest. For example, psst's snitch runs the scan weekly, asks the owner on their phone, and runs review with the answers.

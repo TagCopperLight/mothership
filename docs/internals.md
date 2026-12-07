@@ -28,6 +28,7 @@
 - Without `encryption` set, chezmoi keeps `.age` in target names.
 - chezmoi follows a link to a file in its source folder, but not a link to a folder. `re-add` replaces a linked file with a copy.
 - Root's chezmoi works on a copy of the user's `chezmoistate.boltdb` and writes it back, so a later edit shows as made on the machine and apply leaves it alone.
+- `chezmoi execute-template --file` drops every line holding `chezmoi:template:`, wherever it sits, and sets `.chezmoi.sourceFile` to the file it's given, so review checks a template it edits against `chezmoi cat`.
 - chezmoi as root follows the user's links unless the home is a copy bound over it in a private mount namespace (`unshare`).
 
 ## git
