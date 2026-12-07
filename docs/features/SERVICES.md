@@ -86,7 +86,7 @@ Containers also reach their own machine's addresses and other machines, as any p
 
 ### Secrets
 
-A service's secrets sit in its `secrets/` folder, each one a named value, encrypted for root on each machine of the type and for the recovery key ([SECRETS](SECRETS.md)). `mothership secret <service> <name>` adds one. Apply writes them decrypted into the service's folder, which only `services` reads.
+A service's secrets sit in its `secrets/` folder, each one a named value, encrypted for root on each machine of the type and for the recovery key ([SECRETS](SECRETS.md)). `mothership secret <service> <name>` adds one, and `mothership secret app web <name>` gives both services the same one, shared. Apply writes them decrypted into the service's folder, which only `services` reads.
 
 A container gets its secrets in one of three ways:
 

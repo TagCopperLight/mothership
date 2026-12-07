@@ -340,3 +340,28 @@ PROXY-SECRET
 $ find /var/lib/mothership/fleet -not -user me | wc -l
 0
 ```
+
+Two services of the workstation need the same token. I name both, type the token once, and one
+commit holds it once in `shared/`, with a link from each service.
+
+```console
+$ cd /var/lib/mothership/fleet/types/workstation && for service in app web; do
+> mkdir -p services/$service &&
+> printf '[images.app]\nimage = "ghcr.io/me/app"\nversion = "1.0.0"\ndigest = "sha256:%s"\n' \
+> "$(printf '1%.0s' {1..64})" > services/$service/service.toml &&
+> echo 'services: {app: {}}' > services/$service/compose.yaml; done &&
+> echo y | sudo mothership commit "Add app and web" >/dev/null
+$ printf 'TOKEN-SHARED\ny\n' | sudo mothership secret app web token
+token's value 
+Set token of workstation/app, workstation/web:
+  A shared/.secrets/token.age
+  A types/workstation/services/app/secrets/token.age
+  A types/workstation/services/web/secrets/token.age
+Commit and push [y/N]? y
+Committed [0-9a-f]{12} Set token of workstation/app, workstation/web (re)
+$ cd /var/lib/mothership/fleet && readlink types/workstation/services/*/secrets/token.age
+../../../../../shared/.secrets/token.age
+../../../../../shared/.secrets/token.age
+$ grep -r TOKEN-SHARED /var/lib/mothership/fleet
+[exit 1]
+```

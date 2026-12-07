@@ -11,7 +11,7 @@ use std::{
 pub const HOME: &str = "home";
 pub const SECRETS: &str = ".secrets";
 pub const KEEP: &str = ".keep";
-const SHARED: &str = "shared";
+pub const SHARED: &str = "shared";
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Home {

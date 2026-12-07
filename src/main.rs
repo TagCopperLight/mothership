@@ -147,7 +147,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             trust::trust(host, type_name, options, keys)
         }
         (Command::Retire, [host]) => trust::retire(host),
-        (Command::Secret, [service, name]) => fleet::edit::secret::run(service, name),
+        (Command::Secret, [services @ .., name]) if !services.is_empty() => {
+            fleet::edit::secret::run(services, name)
+        }
         (Command::Credential, [host]) => fleet::edit::credential::run(host),
         _ => bail!("usage: {}", usage::of(name)),
     }

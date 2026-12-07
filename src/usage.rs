@@ -22,7 +22,11 @@ const COMMANDS: [(&str, &str, &str); 11] = [
         "let a machine in, with its --option and keys",
     ),
     ("retire", " <host>", "remove a machine's keys"),
-    ("secret", " <service> <name>", "encrypt a service's secret"),
+    (
+        "secret",
+        " <service>... <name>",
+        "encrypt a secret for one or more services",
+    ),
     (
         "credential",
         " <host>",

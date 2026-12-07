@@ -70,7 +70,7 @@ All of them run with `sudo`, except `version`.
 | `commit <message>` | Signs and pushes your own edits in the fleet's folder. It lists the files they change, so you read the edits in a git app first. |
 | `trust <host> <type> [--option <option>]... <name>=<key>...` | Writes a machine's file in `machines/` with its keys, encrypts again the secrets those keys open, adds the keys to GitHub, and prints the code to type on that machine. |
 | `retire <host>` | Deletes a machine's file, removes its keys from GitHub, and lists the secrets you should change. |
-| `secret <service> <name>` | Reads a value and encrypts it into the service's secrets, for the type's root keys and the recovery key. `<service>` may be `<type>/<service>`. |
+| `secret <service>... <name>` | Reads a value and encrypts it into the service's secrets, for the type's root keys and the recovery key. `<service>` may be `<type>/<service>`. With several services, it writes the value once to `shared/.secrets/<name>.age` and links each service's secret to it, in one commit. |
 | `credential <host>` | Reads a token for a host, such as `github.com`, and encrypts it for the types whose private sources it serves, the probe's machine and the recovery key. Without a new value, it encrypts the current one for types that lack it ([SECRETS](features/SECRETS.md#credentials-for-private-sources)). |
 | `recovery` | Asks for the fleet's recovery key, replaces it and encrypts every secret again. |
 | `version` | Prints mothership's version. |
