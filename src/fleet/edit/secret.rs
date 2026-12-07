@@ -1,5 +1,6 @@
 use crate::{
     fleet::{self, Fleet, Here, homes, machines::Machines, sync},
+    release,
     secrets::{self, AGE},
     services::{SECRETS, SERVICE_TOML, SERVICES, TOKEN},
     system::host,
@@ -13,9 +14,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+enum Target {
+    Service(String),
+    Registry,
+    GitHub,
+}
+
 struct Wanted {
     type_name: String,
-    service: Option<String>,
+    target: Target,
     name: String,
 }
 
@@ -27,36 +34,47 @@ impl Wanted {
         }
         Ok(Wanted {
             type_name: type_name.to_owned(),
-            service: Some(service.to_owned()),
+            target: Target::Service(service.to_owned()),
             name: name.to_owned(),
         })
     }
 
     fn token(wanted: &str, own_type: &str) -> Result<Wanted> {
         let (type_name, name) = wanted.split_once('/').unwrap_or((own_type, wanted));
-        let token = TOKEN.trim_end_matches(AGE);
-        if name != token {
-            bail!("a secret names its service, unless it's [<type>/]{token}");
-        }
+        let (registry, github) = (
+            TOKEN.trim_end_matches(AGE),
+            release::TOKEN.trim_end_matches(AGE),
+        );
+        let target = match name {
+            _ if name == registry => Target::Registry,
+            _ if name == github => Target::GitHub,
+            _ => bail!(
+                "a secret names its service, unless it's [<type>/]{registry} or [<type>/]{github}"
+            ),
+        };
         host::check(type_name)?;
         Ok(Wanted {
             type_name: type_name.to_owned(),
-            service: None,
+            target,
             name: name.to_owned(),
         })
     }
 
     fn shown(&self) -> String {
-        match &self.service {
-            Some(service) => format!("{}/{service}", self.type_name),
-            None => format!("the {} services", self.type_name),
+        match &self.target {
+            Target::Service(service) => format!("{}/{service}", self.type_name),
+            Target::Registry => format!("the {} services", self.type_name),
+            Target::GitHub => format!("the {} releases", self.type_name),
         }
     }
 
     fn path(&self, fleet: &Fleet) -> Result<PathBuf> {
-        let dir = fleet::type_dir(&fleet.dir, &self.type_name).join(SERVICES);
-        let Some(service) = &self.service else {
-            return Ok(dir.join(TOKEN));
+        let type_dir = fleet::type_dir(&fleet.dir, &self.type_name);
+        let dir = type_dir.join(SERVICES);
+        let service = match &self.target {
+            Target::Service(service) => service,
+            Target::Registry => return Ok(dir.join(TOKEN)),
+            Target::GitHub => return Ok(release::token_path(&type_dir)),
         };
         let dir = dir.join(service);
         if !dir.join(SERVICE_TOML).is_file() {

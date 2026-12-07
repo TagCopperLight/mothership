@@ -16,7 +16,7 @@ use crate::{
         sync::CHECKED,
     },
     home::chezmoi,
-    probe,
+    probe, release,
     secrets::{
         AGE, Keys, ROOT_KEY, Recipient, Storage, encrypt_for, key_path, make_key, public, root_key,
         user_key,
@@ -661,7 +661,9 @@ fn secrets_of(fleet: &Fleet, reader: &Reader) -> Result<Vec<Secret>> {
                     all.push(secret(fleet, shown, file.source)?);
                 }
             }
-            for path in services::sealed(&type_dir)? {
+            let token = release::token_path(&type_dir);
+            let token = fs::symlink_metadata(&token).is_ok().then_some(token);
+            for path in services::sealed(&type_dir)?.into_iter().chain(token) {
                 let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
                 all.push(secret(fleet, shown, path)?);
             }

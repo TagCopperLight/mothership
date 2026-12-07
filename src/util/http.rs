@@ -64,18 +64,22 @@ fn quoted(text: &str) -> Result<String> {
 }
 
 pub fn get(url: &str) -> Result<Vec<u8>> {
-    fetch(url, Transfer::Query)
+    fetch(url, &[], Transfer::Query)
 }
 
 pub fn download(url: &str) -> Result<Vec<u8>> {
-    fetch(url, Transfer::Download)
+    fetch(url, &[], Transfer::Download)
 }
 
-fn fetch(url: &str, transfer: Transfer) -> Result<Vec<u8>> {
+pub fn download_with(url: &str, headers: &[String]) -> Result<Vec<u8>> {
+    fetch(url, headers, Transfer::Download)
+}
+
+fn fetch(url: &str, headers: &[String], transfer: Transfer) -> Result<Vec<u8>> {
     let request = Request {
         method: "GET",
         url,
-        headers: Vec::new(),
+        headers: headers.to_vec(),
         body: None,
     };
     Ok(Curl.send_as(&request, transfer)?.ok(url)?.body)

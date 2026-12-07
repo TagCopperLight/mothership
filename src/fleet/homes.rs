@@ -1,4 +1,4 @@
-use super::{ETC_DIR, TYPES, USERS, type_dir, types, users};
+use super::{ETC_DIR, ROOT_SECRETS, TYPES, USERS, type_dir, types, users};
 use crate::{home::chezmoi, secrets, services, util::walk};
 use anyhow::{Context, Result, bail};
 use std::{
@@ -82,7 +82,7 @@ pub fn readers(fleet_dir: &Path) -> Result<Vec<Reader>> {
     Ok(all)
 }
 
-const ROOT_PLACES: [&str; 2] = [ETC_DIR, services::SERVICES];
+const ROOT_PLACES: [&str; 3] = [ETC_DIR, services::SERVICES, ROOT_SECRETS];
 
 pub struct Shared {
     pub rel: PathBuf,

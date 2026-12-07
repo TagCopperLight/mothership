@@ -40,6 +40,7 @@
 - `getent` also asks systemd, which stalls while it lists unit files.
 - cargo records a branch as `?branch=`, uv as `?rev=`.
 - bun refuses a name before a git source.
+- GitHub's API answers a release asset download with a redirect to its file storage. curl follows it without the `Authorization` header given with `header`, since it never sends that header to another host, so the token stays with GitHub's API.
 
 ## Containers
 

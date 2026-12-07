@@ -1,11 +1,10 @@
 use super::{plan::Watched, state::State};
 use crate::{
+    release::{GITHUB_API as API, github_headers},
     services::registry::Client,
     util::http::{Http, Request},
 };
 use anyhow::{Context, Result, bail};
-
-const API: &str = "https://api.github.com";
 const EVENT: &str = "rebuild";
 const DEFAULT_DOCKERFILE: &str = "Dockerfile";
 
@@ -16,12 +15,7 @@ pub struct GitHub<'a> {
 
 impl GitHub<'_> {
     fn headers(&self, accept: &str) -> Vec<String> {
-        vec![
-            format!("Accept: {accept}"),
-            format!("Authorization: Bearer {}", self.token),
-            "X-GitHub-Api-Version: 2022-11-28".to_owned(),
-            "User-Agent: mothership-probe".to_owned(),
-        ]
+        github_headers(Some(&self.token), accept)
     }
 
     fn dockerfile(&self, repo: &str, path: &str, version: &str) -> Result<String> {

@@ -67,8 +67,11 @@ fn run(
 ) -> Result<(Vec<String>, Option<String>)> {
     let releases = releases(&crate::util::hash::sha256(b"new"));
     let services = ["psst-relay.service".to_owned(), "sshd.service".to_owned()];
-    let get = |url: &str| {
-        assert!(url.ends_with("/v1.3.0/psst-relay-x86_64"), "{url}");
+    let get = |release: &Release, binary: &Binary| {
+        assert_eq!(
+            (release.version.as_str(), binary.asset.as_str()),
+            ("1.3.0", "psst-relay-x86_64")
+        );
         Ok(b"new".to_vec())
     };
     let units = Units {

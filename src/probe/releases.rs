@@ -4,14 +4,12 @@ use super::{
 };
 use crate::{
     fleet::{LAYERS, SYSTEM_TOML, TYPES, git::Git},
-    release::{self, Get, Release},
+    release::{self, Asset, GITHUB_API, Get, Release},
     services::version::Version,
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-
-const API: &str = "https://api.github.com/repos";
 
 pub struct Watched {
     pub folder: String,
@@ -102,14 +100,8 @@ struct Listed {
     assets: Vec<Asset>,
 }
 
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    digest: Option<String>,
-}
-
 fn versions(get: Get, repo: &str) -> Result<BTreeMap<String, Vec<Asset>>> {
-    let body = get(&format!("{API}/{repo}/releases?per_page=100"))?;
+    let body = get(&format!("{GITHUB_API}/repos/{repo}/releases?per_page=100"))?;
     let listed: Vec<Listed> =
         serde_json::from_slice(&body).with_context(|| format!("reading {repo}'s releases"))?;
     Ok(listed

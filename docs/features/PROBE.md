@@ -80,6 +80,7 @@ The digest still comes from the probe, so before a machine first runs a pin the 
 | What                  | With                                                                     |
 | --------------------- | ------------------------------------------------------------------------ |
 | Pull private images   | a token that can only read packages, a secret of each type that needs it |
+| Follow private releases | the git host token kept with the probe's keys, which must read those repos |
 | Push the fleet        | the probe's own deploy key, which writes to the fleet repo only          |
 | Send `rebuild` events | a git host token that may send them, kept with the probe's keys          |
 | Sign its commits      | the probe's own signing key, limited to versions ([TRUST](TRUST.md))     |

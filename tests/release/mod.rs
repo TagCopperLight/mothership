@@ -41,6 +41,64 @@ fn check_refuses_what_could_land_elsewhere_or_twice() {
     assert!(refused(&twice).contains("both install psst-relay"));
 }
 
+type Asked = Vec<(String, Vec<String>)>;
+
+fn served(token: Option<&str>, sha256: &str) -> (Result<Vec<u8>>, Asked) {
+    let releases = parse(&system("1.2.0", sha256, "")).unwrap();
+    let release = &releases["psst"];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let get = |url: &str, headers: &[String]| {
+        asked.borrow_mut().push((url.to_owned(), headers.to_vec()));
+        Ok(match url {
+            "https://api.github.com/repos/me/psst/releases/tags/v1.2.0" => {
+                br#"{"assets": [{"name": "other", "url": "https://api.github.com/x/1", "digest": null},
+                {"name": "psst-relay-x86_64", "url": "https://api.github.com/x/2", "digest": null}]}"#
+                    .to_vec()
+            }
+            _ => b"binary".to_vec(),
+        })
+    };
+    let bytes = download(&get, token, release, &release.binaries["psst-relay"]);
+    (bytes, asked.into_inner())
+}
+
+#[test]
+fn a_public_release_downloads_without_the_api() {
+    let (bytes, asked) = served(None, &hash::sha256(b"binary"));
+    assert_eq!(bytes.unwrap(), b"binary");
+    assert_eq!(
+        asked,
+        [(
+            "https://github.com/me/psst/releases/download/v1.2.0/psst-relay-x86_64".to_owned(),
+            Vec::new()
+        )]
+    );
+}
+
+#[test]
+fn a_token_downloads_the_asset_through_the_api() {
+    let (bytes, asked) = served(Some("ghp_x"), &hash::sha256(b"binary"));
+    assert_eq!(bytes.unwrap(), b"binary");
+    let urls: Vec<&str> = asked.iter().map(|(url, _)| url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://api.github.com/repos/me/psst/releases/tags/v1.2.0",
+            "https://api.github.com/x/2"
+        ]
+    );
+    for (_, headers) in &asked {
+        assert!(headers.contains(&"Authorization: Bearer ghp_x".to_owned()));
+    }
+    assert!(
+        asked[1]
+            .1
+            .contains(&"Accept: application/octet-stream".to_owned())
+    );
+    let (bytes, _) = served(Some("ghp_x"), &hex(1));
+    assert!(bytes.is_err());
+}
+
 #[test]
 fn fetch_refuses_bytes_with_another_hash() {
     let get = |_: &str| Ok(b"binary".to_vec());

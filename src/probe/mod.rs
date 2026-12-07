@@ -9,6 +9,7 @@ use crate::{
         git::{GIT_DIR, Git, short},
         sync::CHECKED,
     },
+    release,
     services::{self, recipe, registry::Client},
     trust::github,
     trust::sign,
@@ -153,14 +154,7 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
     plan::keep_notices(state, &keys);
     let found = plan::plan(&watched, &registry, state, now, round, &verify);
     let releases_get = |url: &str| -> Result<Vec<u8>> {
-        let mut headers = vec![
-            "Accept: application/vnd.github+json".to_owned(),
-            "X-GitHub-Api-Version: 2022-11-28".to_owned(),
-            "User-Agent: mothership-probe".to_owned(),
-        ];
-        if let Some(token) = token.as_deref() {
-            headers.push(format!("Authorization: Bearer {token}"));
-        }
+        let headers = release::github_headers(token.as_deref(), release::JSON);
         Ok(Curl
             .send(&Request {
                 method: "GET",

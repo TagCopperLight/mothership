@@ -12,6 +12,7 @@ types/workstation/
 ├── etc/                  files copied into /etc
 ├── ignore.txt            differences scan never reports
 ├── services/app/         a service: its containers, files and secrets
+├── secrets/              github-token.age, which downloads releases from private repos
 └── users/alice/
     ├── home/             alice's home on a workstation, as chezmoi source files
     │   └── .secrets/     secrets templates read, never written to the home
@@ -47,7 +48,7 @@ packages = ["sbctl"]
 etc = ["kernel/cmdline"]
 ```
 
-`include` adds what each named layer of `layers/` holds. A layer's `system.toml` takes `packages`, `built_packages`, `services`, `releases` and the `etc_` tables, and its `etc/` holds files in clear: a secret stays in each type. A type and its layers can't hold the same file, or name the same release or `etc_` entry, twice. `etc_readers` names the units that read a file or folder of `/etc`: when apply or review changes it, the running ones restart. Apply runs a file's check on the new version, given as the last argument, and refuses to write it when the check fails, so a broken `sudoers` can't lock you out. A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
+`include` adds what each named layer of `layers/` holds. A layer's `system.toml` takes `packages`, `built_packages`, `services`, `releases` and the `etc_` tables, and its `etc/` holds files in clear: a secret stays in each type. A type and its layers can't hold the same file, or name the same release or `etc_` entry, twice. `etc_readers` names the units that read a file or folder of `/etc`: when apply or review changes it, the running ones restart. Apply runs a file's check on the new version, given as the last argument, and refuses to write it when the check fails, so a broken `sudoers` can't lock you out. A release installs each binary in `/usr/local/bin` from the asset of tag `v<version>` that has its hash, and a private repo's needs the type's `secrets/github-token.age`, a token that can read the repo, which `mothership secret [<type>/]github-token` encrypts or which links a shared secret, and apply restarts the running units of `services` that run a replaced binary. The probe follows new versions as it does for images. A hardware block turns on when the machine has what its `detect` names: a CPU vendor (`cpu`), a GPU's PCI vendor id (`gpu`), an ACPI id (`acpi`) or `"battery"`. A machine turns options on in its file:
 
 ```toml
 type = "workstation"

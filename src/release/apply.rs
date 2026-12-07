@@ -1,4 +1,4 @@
-use super::{Get, Release, fetch, owner, state::Failed};
+use super::{Binary, Release, owner, state::Failed};
 use crate::{
     fleet::Fleet,
     system::systemd::{self, Shown},
@@ -45,11 +45,20 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
     };
     let releases = &fleet.system.releases;
     let mut failed = Failed::load()?;
+    let token = super::token(fleet)?;
+    let download = |release: &Release, binary: &Binary| {
+        super::download(
+            &crate::util::http::download_with,
+            token.as_deref(),
+            release,
+            binary,
+        )
+    };
     let swapped = swap(
         releases,
         &fleet.system.services,
         changes,
-        &crate::util::http::download,
+        &download,
         &units,
         &mut failed,
     )?;
@@ -78,7 +87,7 @@ pub fn swap<'a>(
     releases: &'a BTreeMap<String, Release>,
     services: &[String],
     changes: &[&Change],
-    get: Get,
+    download: &dyn Fn(&Release, &Binary) -> Result<Vec<u8>>,
     units: &Units,
     failed: &mut Failed,
 ) -> Result<Swapped<'a>> {
@@ -92,7 +101,7 @@ pub fn swap<'a>(
                     format!("no release of the fleet installs {}", path.display())
                 })?;
                 touched.insert(name);
-                Some(fetch(get, &release.url(&binary.asset), &binary.sha256)?)
+                Some(download(release, binary)?)
             }
             Change::Delete(_) => None,
         };

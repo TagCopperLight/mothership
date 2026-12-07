@@ -72,3 +72,15 @@ fn the_registry_token_is_for_the_types_root_list_and_the_recovery_key() {
     assert!(Wanted::token("server/app", "server").is_err());
     assert!(Wanted::token("../x/ghcr-token", "server").is_err());
 }
+
+#[test]
+fn the_github_token_is_for_the_types_root_list_and_the_recovery_key() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = age::x25519::Identity::generate();
+    let (fleet, recovery) = fleet(dir.path(), &root);
+    let wanted = Wanted::token("github-token", "server").unwrap();
+    set(&fleet, &wanted, &mut Prompt::answering("github_pat_x\n")).unwrap();
+    let path = dir.path().join("types/server/secrets/github-token.age");
+    assert_eq!(opens(&root, &path), "github_pat_x");
+    assert_eq!(opens(&recovery, &path), "github_pat_x");
+}

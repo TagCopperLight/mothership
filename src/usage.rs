@@ -25,7 +25,7 @@ const COMMANDS: [(&str, &str, &str); 10] = [
     (
         "secret",
         " <service> <name>",
-        "encrypt a service's secret, or ghcr-token alone",
+        "encrypt a service's secret, or a type's token",
     ),
     (
         "install",

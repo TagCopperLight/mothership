@@ -32,8 +32,8 @@ fn github(url: &str) -> Result<Vec<u8>> {
     );
     let assets = |n: u8| {
         serde_json::json!([
-            { "name": "psst-x86_64", "digest": format!("sha256:{}", hex(n)) },
-            { "name": "other", "digest": format!("sha256:{}", hex(9)) },
+            { "name": "psst-x86_64", "url": "https://api.github.com/a/1", "digest": format!("sha256:{}", hex(n)) },
+            { "name": "other", "url": "https://api.github.com/a/2", "digest": format!("sha256:{}", hex(9)) },
         ])
     };
     let listed = serde_json::json!([

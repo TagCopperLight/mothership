@@ -150,6 +150,13 @@ fn with_root_links(dir: &Path) {
         services.join("ghcr-token.age"),
     )
     .unwrap();
+    let secrets = dir.join("types/server/secrets");
+    fs::create_dir_all(&secrets).unwrap();
+    symlink(
+        "../../../shared/.secrets/token.age",
+        secrets.join("github-token.age"),
+    )
+    .unwrap();
     symlink(
         "/usr/share/zoneinfo/UTC",
         dir.join("types/server/etc/localtime"),
@@ -158,10 +165,15 @@ fn with_root_links(dir: &Path) {
 }
 
 #[test]
-fn root_reads_a_shared_secret_it_links_from_etc_or_its_services() {
+fn root_reads_a_shared_secret_it_links_from_etc_its_services_or_its_secrets() {
     let dir = fleet();
     with_root_links(dir.path());
     check(dir.path()).unwrap();
+    let github = dir.path().join("types/server/secrets/github-token.age");
+    assert_eq!(
+        owners(dir.path(), &github).unwrap(),
+        [Reader::Root("server".into()), home("server", "dev")]
+    );
     let link = dir
         .path()
         .join("types/server/etc/mothership/probe/github-token.age");

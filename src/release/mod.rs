@@ -2,7 +2,7 @@ pub mod apply;
 pub mod state;
 
 use crate::{
-    fleet::{self, LAYERS, SYSTEM_TOML, TYPES},
+    fleet::{self, Fleet, LAYERS, ROOT_SECRETS, SYSTEM_TOML, TYPES},
     services::version::{self, Version},
     trust::update,
     util::hash,
@@ -11,13 +11,31 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    fs,
     path::{Path, PathBuf},
 };
 
 pub const BIN: &str = "/usr/local/bin";
+pub const TOKEN: &str = "github-token.age";
+pub const GITHUB_API: &str = "https://api.github.com";
+pub const JSON: &str = "application/vnd.github+json";
+const BYTES: &str = "application/octet-stream";
 const DOWNLOADS: &str = "https://github.com";
 
 pub type Get<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>>;
+pub type Download<'a> = &'a dyn Fn(&str, &[String]) -> Result<Vec<u8>>;
+
+#[derive(Deserialize)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    pub digest: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Tagged {
+    assets: Vec<Asset>,
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(deny_unknown_fields)]
@@ -117,11 +135,61 @@ pub fn check_sha256(text: &str) -> Result<()> {
 }
 
 pub fn fetch(get: Get, url: &str, sha256: &str) -> Result<Vec<u8>> {
-    let bytes = get(url)?;
+    checked(get(url)?, url, sha256)
+}
+
+fn checked(bytes: Vec<u8>, url: &str, sha256: &str) -> Result<Vec<u8>> {
     if hash::sha256(&bytes) != sha256 {
         bail!("{url} doesn't have the hash the fleet names");
     }
     Ok(bytes)
+}
+
+pub fn github_headers(token: Option<&str>, accept: &str) -> Vec<String> {
+    let mut headers = vec![
+        format!("Accept: {accept}"),
+        "X-GitHub-Api-Version: 2022-11-28".to_owned(),
+        "User-Agent: mothership".to_owned(),
+    ];
+    headers.extend(token.map(|token| format!("Authorization: Bearer {token}")));
+    headers
+}
+
+pub fn token_path(type_dir: &Path) -> PathBuf {
+    type_dir.join(ROOT_SECRETS).join(TOKEN)
+}
+
+pub fn token(fleet: &Fleet) -> Result<Option<String>> {
+    let path = token_path(&fleet.type_dir);
+    if fs::symlink_metadata(&path).is_err() {
+        return Ok(None);
+    }
+    let bytes = fleet.root_keys().decrypt(&path)?;
+    let token = String::from_utf8(bytes).with_context(|| format!("{TOKEN} isn't text"))?;
+    Ok(Some(token.trim().to_owned()))
+}
+
+pub fn download(
+    get: Download,
+    token: Option<&str>,
+    release: &Release,
+    binary: &Binary,
+) -> Result<Vec<u8>> {
+    let url = release.url(&binary.asset);
+    let Some(token) = token else {
+        return checked(get(&url, &[])?, &url, &binary.sha256);
+    };
+    let (repo, version) = (&release.repo, &release.version);
+    let tag = format!("{GITHUB_API}/repos/{repo}/releases/tags/v{version}");
+    let tagged: Tagged = serde_json::from_slice(&get(&tag, &github_headers(Some(token), JSON))?)
+        .with_context(|| format!("reading {repo}'s release v{version}"))?;
+    let asset = tagged
+        .assets
+        .into_iter()
+        .find(|asset| asset.name == binary.asset)
+        .with_context(|| format!("{repo}'s release v{version} has no asset {}", binary.asset))?;
+    let bytes = get(&asset.url, &github_headers(Some(token), BYTES))?;
+    checked(bytes, &url, &binary.sha256)
 }
 
 pub fn is_system_toml(path: &Path) -> bool {
