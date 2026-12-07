@@ -109,25 +109,14 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     if !system::user::is_root() {
         bail!("mothership reads every user's home: run it with sudo");
     }
-    let lock = lock()?;
-    if lock.is_none() && !matches!(command, Command::Scan) {
-        bail!("another mothership command is running");
-    }
-    if lock.is_some() {
-        package::aur::NoPassword::remove_leftover()?;
-    }
+    let _lock = wait_for_lock()?;
+    package::aur::NoPassword::remove_leftover()?;
     if !matches!(command, Command::Install) {
         checkout::require_admin_sudo()?;
     }
     let remote = match command {
         Command::Apply | Command::Review | Command::Commit => Some(Remote::Fetch),
         Command::Install | Command::Recovery => None,
-        Command::Scan if lock.is_none() => {
-            eprintln!(
-                "Another mothership command is running, so this shows the fleet as last checked."
-            );
-            None
-        }
         _ => Some(Remote::Skip),
     };
     let refused = match remote {
@@ -253,6 +242,10 @@ fn lock() -> anyhow::Result<Option<std::fs::File>> {
 }
 
 fn wait_for_lock() -> anyhow::Result<std::fs::File> {
+    if let Some(file) = lock()? {
+        return Ok(file);
+    }
+    eprintln!("Waiting for another mothership command to finish…");
     let file = lock_file()?;
     flock(&file, libc::LOCK_EX).context("locking mothership")?;
     Ok(file)

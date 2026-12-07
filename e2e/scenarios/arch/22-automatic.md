@@ -53,6 +53,13 @@ $ sudo mothership poll --apply >/dev/null && sudo cat /etc/pushed.conf
 pushed = yes
 ```
 
+A command started by hand while another runs waits for it, and says so.
+
+```console
+$ (sudo flock /var/lib/mothership/lock sleep 3 &) && sleep 1 && sudo mothership scan 2>&1 >/dev/null
+Waiting for another mothership command to finish…
+```
+
 Once the fleet says `manual`, apply removes the timer and both services.
 
 ```console
