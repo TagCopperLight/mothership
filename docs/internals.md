@@ -20,6 +20,7 @@
 
 - `systemctl list-unit-files` takes half a second.
 - A link named like its target is `systemctl link`, not an alias.
+- After `daemon-reload`, a running timer whose unit file changed stays `active (running)` with `Trigger: n/a` until it restarts. `enable --now` doesn't restart a running timer.
 
 ## chezmoi
 

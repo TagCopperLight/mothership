@@ -5,6 +5,7 @@ use crate::{
     package::{Archive, Distro},
     release::{self, apply::Change as Binary},
     services,
+    system::systemd,
     util::cmd::{self, As},
     util::file,
 };
@@ -340,7 +341,11 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
         .chain(&etc)
         .map(|change| change.path())
         .collect();
-    let readers = fleet.readers(&changed);
+    let mut readers = fleet.readers(&changed);
+    let timers = systemd::changed_timers(&changed);
+    readers.extend(timers.iter().map(String::as_str));
+    readers.sort_unstable();
+    readers.dedup();
     if !readers.is_empty() {
         cmd::root(
             "systemctl",

@@ -15,7 +15,8 @@ Coming from the fleet · 1
 
 Apply [y/N]? y
 $ grep mothership-apply /var/log/systemctl.log
-enable --now -- mothership-apply.timer
+enable -- mothership-apply.timer
+restart -- mothership-apply.timer
 $ sudo mkdir -p /etc/systemd/system/timers.target.wants &&
 > sudo ln -s ../mothership-apply.timer /etc/systemd/system/timers.target.wants/
 $ sudo mothership scan | grep -c mothership-
@@ -60,6 +61,20 @@ $ (sudo flock /var/lib/mothership/lock sleep 3 &) && sleep 1 && sudo mothership 
 Waiting for another mothership command to finish…
 ```
 
+systemd keeps a running timer on its old schedule after its unit file changes, so apply restarts a
+timer whose file it changes.
+
+```console
+$ cd /var/lib/mothership/fleet && mkdir -p types/workstation/etc/systemd/system &&
+> printf '[Timer]\nOnCalendar=daily\n' > types/workstation/etc/systemd/system/backup.timer &&
+> git add types && echo y | sudo mothership commit "Back up daily" >/dev/null
+$ echo y | sudo mothership apply >/dev/null && cd /var/lib/mothership/fleet &&
+> sed -i 's/daily/hourly/' types/workstation/etc/systemd/system/backup.timer &&
+> git add types && echo y | sudo mothership commit "Back up hourly" >/dev/null
+$ echo y | sudo mothership apply | tail -1
+Restarted backup.timer, where running
+```
+
 Once the fleet says `manual`, apply removes the timer and both services.
 
 ```console
@@ -69,7 +84,8 @@ $ sudo mothership poll >/dev/null && ls /etc/systemd/system/ | grep -c mothershi
 0
 [exit 1]
 $ grep mothership-apply /var/log/systemctl.log
-enable --now -- mothership-apply.timer
+enable -- mothership-apply.timer
+restart -- mothership-apply.timer
 start --no-block -- mothership-apply.service
 start --no-block -- mothership-apply.service
 disable --now -- mothership-apply.timer

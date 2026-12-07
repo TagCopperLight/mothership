@@ -97,3 +97,15 @@ fn show_reads_each_units_programs_and_state() {
     );
     assert!(shown[0].running() && !shown[1].running());
 }
+
+#[test]
+fn a_changed_timer_or_drop_in_names_its_timer() {
+    let changed = [
+        Path::new("/etc/systemd/system/backup.timer"),
+        Path::new("/etc/systemd/system/clean.timer.d/when.conf"),
+        Path::new("/etc/systemd/system/backup.service"),
+        Path::new("/etc/systemd/system/timers.target.wants/backup.timer"),
+        Path::new("/etc/hosts.timer"),
+    ];
+    assert_eq!(changed_timers(&changed), ["backup.timer", "clean.timer"]);
+}

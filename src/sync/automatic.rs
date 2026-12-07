@@ -88,7 +88,8 @@ pub fn set(applying: Applying) -> Result<()> {
             file::write(Path::new(POLL_SERVICE), poll_service().as_bytes(), 0o644)?;
             file::write(Path::new(TIMER), TIMER_TEXT.as_bytes(), 0o644)?;
             cmd::root("systemctl", &["daemon-reload"])?;
-            cmd::root("systemctl", &["enable", "--now", "--", TIMER_NAME])
+            cmd::root("systemctl", &["enable", "--", TIMER_NAME])?;
+            cmd::root("systemctl", &["restart", "--", TIMER_NAME])
         }
         Applying::Manual => {
             if Path::new(TIMER).exists() {

@@ -101,6 +101,18 @@ pub fn is_enablement(path: &Path) -> bool {
     in_unit_dir && (is_dependency_name(path) || is_alias)
 }
 
+pub fn changed_timers(changed: &[&Path]) -> Vec<String> {
+    let timers: BTreeSet<String> = changed
+        .iter()
+        .filter_map(|path| path.strip_prefix(SYSTEM_DIRS[0]).ok())
+        .filter_map(|rel| rel.components().next())
+        .map(|first| first.as_os_str().to_string_lossy())
+        .map(|name| name.strip_suffix(".d").unwrap_or(&name).to_owned())
+        .filter(|name| name.ends_with(".timer"))
+        .collect();
+    timers.into_iter().collect()
+}
+
 pub fn unit_file(unit: &str, unit_dirs: &[PathBuf]) -> Option<PathBuf> {
     let template = instance(unit).map(|(template, _)| template);
     [Some(unit.to_owned()), template]
