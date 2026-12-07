@@ -218,3 +218,51 @@ fn a_secret_in_a_home_must_be_private() {
         fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn sharing_moves_one_copy_to_shared_and_links_it_from_each_home() {
+    let dir = fleet();
+    let root = dir.path();
+    let tag = root.join(TAG).join("dot_config/private_app");
+    let dev = root.join(DEV).join("dot_config/private_app");
+    for app in [&tag, &dev] {
+        fs::create_dir_all(app.join("themes")).unwrap();
+        fs::write(app.join("conf"), "same").unwrap();
+        fs::write(app.join("themes/dark"), "dark").unwrap();
+    }
+    share(root, &root.join(TAG), &[tag.clone(), dev.clone()]).unwrap();
+    check(root).unwrap();
+    let shared = root.join("shared/dot_config/private_app");
+    assert_eq!(fs::read_to_string(shared.join("conf")).unwrap(), "same");
+    for link in [tag.join("conf"), dev.join("themes/dark")] {
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    }
+    assert_eq!(
+        target(root, &dev.join("themes/dark")).unwrap(),
+        shared.join("themes/dark").canonicalize().unwrap()
+    );
+    assert_eq!(
+        owners(root, &tag.join("conf")).unwrap(),
+        [home("server", "dev"), home("workstation", "tag")]
+    );
+}
+
+#[test]
+fn sharing_never_replaces_a_file_already_in_shared() {
+    let dir = fleet();
+    let root = dir.path();
+    let sources: Vec<PathBuf> = [TAG, DEV]
+        .iter()
+        .map(|home| root.join(home).join("dot_config/dot_taken"))
+        .collect();
+    for source in &sources {
+        fs::write(source, "new").unwrap();
+    }
+    fs::write(root.join("shared/dot_config/dot_taken"), "old").unwrap();
+    let error = share(root, &root.join(TAG), &sources).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "shared/dot_config/dot_taken is there already"
+    );
+    assert_eq!(fs::read_to_string(&sources[0]).unwrap(), "new");
+}

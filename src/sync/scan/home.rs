@@ -1,8 +1,9 @@
-use crate::sync::item::{Change, Item};
+use crate::sync::item::{Adding, Change, Item};
 use crate::sync::kind::Kind;
 use crate::{
     fleet::edit::Add,
-    fleet::{Manager, Member},
+    fleet::{Fleet, Manager, Member},
+    home::snapshot::Snapshot,
     secrets::{self, Storage},
     sync::preview::Preview,
     system::systemd,
@@ -11,7 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -97,6 +98,67 @@ pub fn scan(member: &Member, managed: &[PathBuf]) -> Result<Vec<Item>> {
         .noting(place.why)
     }));
     Ok(items)
+}
+
+pub fn offer_sharing(fleet: &Fleet, items: &mut [Item]) -> Result<()> {
+    let mut by_subject: BTreeMap<&str, Vec<(usize, usize, &Path)>> = BTreeMap::new();
+    for (i, item) in items.iter().enumerate() {
+        if let (Some(member), Some(path)) = (item.member, new_home_file(item)) {
+            by_subject
+                .entry(&item.subject)
+                .or_default()
+                .push((i, member, path));
+        }
+    }
+    let mut found = Vec::new();
+    for (subject, homes) in by_subject.into_iter().filter(|(_, homes)| homes.len() > 1) {
+        for (i, member, path) in homes {
+            let user = fleet.members[member].user();
+            let content = Snapshot::take(user, &[path])?.content(user, path)?;
+            found.push((i, subject.to_owned(), content));
+        }
+    }
+    for group in matching(found) {
+        for &i in &group {
+            let users = group
+                .iter()
+                .filter(|&&j| j != i)
+                .filter_map(|&j| items[j].member)
+                .map(|member| fleet.members[member].name.clone())
+                .collect();
+            if let Adding::Offered(Add::Track { path, storage }) = &items[i].add {
+                items[i].share = Some(Add::Share {
+                    path: path.clone(),
+                    storage: *storage,
+                    users,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn new_home_file(item: &Item) -> Option<&Path> {
+    let whole = item.folder.as_ref().is_none_or(|folder| folder.whole);
+    match &item.add {
+        Adding::Offered(Add::Track { path, .. })
+            if item.kind == Kind::Home && item.change == Change::Added && whole =>
+        {
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+fn matching(found: Vec<(usize, String, String)>) -> Vec<Vec<usize>> {
+    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (i, subject, content) in found {
+        groups.entry((subject, content)).or_default().push(i);
+    }
+    groups
+        .into_values()
+        .filter(|group| group.len() > 1)
+        .collect()
 }
 
 fn compiled(path: &Path) -> Result<bool> {

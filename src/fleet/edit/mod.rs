@@ -97,6 +97,11 @@ pub enum Add {
         path: PathBuf,
         storage: Storage,
     },
+    Share {
+        path: PathBuf,
+        storage: Storage,
+        users: Vec<String>,
+    },
     Forget(PathBuf),
     CopyEtc {
         rels: Vec<PathBuf>,
@@ -122,6 +127,7 @@ impl Add {
         match &mut add {
             Add::Track { storage, .. }
             | Add::Update { storage, .. }
+            | Add::Share { storage, .. }
             | Add::CopyEtc {
                 storage,
                 layer: None,
@@ -161,6 +167,11 @@ impl Add {
                     encrypted_suffix(*storage)
                 )
             }
+            Add::Share { storage, users, .. } => format!(
+                "add it to shared/ for {} too{}",
+                users.join(" and "),
+                encrypted_suffix(*storage)
+            ),
             Add::CopyEtc { storage, layer, .. } => format!(
                 "copy it into {}{}",
                 etc_place(layer.as_deref()),
@@ -230,6 +241,13 @@ impl Add {
             Add::Update { path, storage } => {
                 return home::update(fleet, member()?, path, *storage, prompt, seen);
             }
+            Add::Share {
+                path,
+                storage,
+                users,
+            } => {
+                return home::share(fleet, member()?, users, path, *storage, prompt, seen);
+            }
             Add::Forget(path) => home::forget(fleet, member()?, path)?,
             Add::CopyEtc { rels, storage, .. } => {
                 etc::copy(fleet, Path::new(file::ETC), rels, *storage, seen)?
@@ -262,7 +280,16 @@ impl Add {
 pub enum Applied {
     Declined,
     Added,
-    AddedThen(OwnerOnly),
+    AddedThen(Vec<OwnerOnly>),
+}
+
+impl Applied {
+    fn then(owner_only: Vec<OwnerOnly>) -> Applied {
+        match owner_only.is_empty() {
+            true => Applied::Added,
+            false => Applied::AddedThen(owner_only),
+        }
+    }
 }
 
 fn list_user(fleet: &Fleet, name: &str) -> Result<()> {

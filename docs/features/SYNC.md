@@ -73,6 +73,7 @@ Review walks through each difference and asks who is right:
 - **revert**: the fleet is right. The machine uninstalls the package or restores the file.
 - **ignore**: neither matters. The type's ignore list gets it, for noise such as a cache folder.
 - **pass**: the owner doesn't know yet. The next review asks again.
+- **shared**: several homes on the machine gained the same new file or folder, at the same path with the same contents. The fleet takes it once in `shared/`, and each of those homes links it ([FLEET](FLEET.md)). **shared-secret** does the same encrypted, for every home that links it. One answer settles the file in every home, and review refuses it when one of them already has an answer of its own.
 
 A new or deleted folder is one question, and adding or reverting it first says how many files that touches. On a new folder of `/etc` or a deleted folder, **open** replaces it with one question per file. Once part of a folder is in the fleet, scan lists its other files one by one.
 

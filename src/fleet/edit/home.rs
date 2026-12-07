@@ -2,7 +2,7 @@ use super::{Applied, FILE_MODE, append_line};
 use crate::{
     fleet::{
         Fleet, Member,
-        homes::{self, Home, Reader},
+        homes::{self, Reader},
     },
     home::chezmoi::{self, ENCRYPTED, TEMPLATE},
     home::pref,
@@ -35,15 +35,58 @@ pub fn track(
 ) -> Result<Applied> {
     let root = member.chezmoi_root(fleet);
     let snapshot = taken(member, path, seen)?;
-    let shown = snapshot.path(member.user(), path)?;
-    if shown.is_dir() {
-        let count = walk::files(&shown)?.len();
-        let files = style::count(count, "file");
-        if !prompt.confirm(&format!("  That adds {files}. Go on"))? {
-            return Ok(Applied::Declined);
-        }
+    if !confirm_files(&snapshot.path(member.user(), path)?, prompt)? {
+        return Ok(Applied::Declined);
     }
-    chezmoi_add(fleet, member, &root, &snapshot, path, storage)
+    let readers = [fleet.reader(member)];
+    chezmoi_add(fleet, member, &root, &snapshot, path, storage, &readers).map(Applied::then)
+}
+
+pub fn share(
+    fleet: &Fleet,
+    member: &Member,
+    others: &[String],
+    path: &Path,
+    storage: Storage,
+    prompt: &mut Prompt,
+    seen: &Seen,
+) -> Result<Applied> {
+    let snapshot = taken(member, path, seen)?;
+    if !confirm_files(&snapshot.path(member.user(), path)?, prompt)? {
+        return Ok(Applied::Declined);
+    }
+    let rel = file::plain_within(&member.user().home, path)
+        .with_context(|| format!("{} isn't in {}'s home", path.display(), member.name))?;
+    let content = snapshot.content(member.user(), path)?;
+    let mut copies = vec![(member, path.to_path_buf(), snapshot)];
+    for name in others {
+        let other = fleet
+            .members
+            .iter()
+            .find(|other| other.name == *name)
+            .with_context(|| format!("{name} isn't a user of this machine"))?;
+        let theirs = other.user().home.join(rel);
+        let copy = Snapshot::take(other.user(), &[&theirs])?;
+        if copy.content(other.user(), &theirs)? != content {
+            bail!(
+                "{name}'s ~/{} changed since it was shown: pass, then review it again",
+                rel.display()
+            );
+        }
+        copies.push((other, theirs, copy));
+    }
+    let readers: Vec<Reader> = copies.iter().map(|(home, ..)| fleet.reader(home)).collect();
+    let mut owner_only = Vec::new();
+    let mut sources = Vec::new();
+    for (home, target, copy) in &copies {
+        let root = home.chezmoi_root(fleet);
+        owner_only.extend(chezmoi_add(
+            fleet, home, &root, copy, target, storage, &readers,
+        )?);
+        sources.push(root.source_path(target)?);
+    }
+    homes::share(&fleet.dir, &member.home(), &sources)?;
+    Ok(Applied::then(owner_only))
 }
 
 pub fn update(
@@ -96,11 +139,20 @@ pub fn update(
         let args = [OsStr::new("re-add"), path.as_os_str()];
         root.run(&own_list(fleet, member)?, &snapshot, &args)?;
     } else {
-        let applied = chezmoi_add(fleet, member, &root, &snapshot, path, Storage::Encrypted)?;
+        let readers = [fleet.reader(member)];
+        let owner_only = chezmoi_add(
+            fleet,
+            member,
+            &root,
+            &snapshot,
+            path,
+            Storage::Encrypted,
+            &readers,
+        )?;
         if clear {
             println!("  git history keeps the version in clear, so change it.");
         }
-        return Ok(applied);
+        return Ok(Applied::then(owner_only));
     }
     Ok(Applied::Added)
 }
@@ -136,6 +188,14 @@ pub fn pref(
     };
     set_pref(&file, key, value)?;
     Ok(Applied::Added)
+}
+
+fn confirm_files(shown: &Path, prompt: &mut Prompt) -> Result<bool> {
+    if !shown.is_dir() {
+        return Ok(true);
+    }
+    let files = style::count(walk::files(shown)?.len(), "file");
+    prompt.confirm(&format!("  That adds {files}. Go on"))
 }
 
 fn taken(member: &Member, path: &Path, seen: &Seen) -> Result<Snapshot> {
@@ -189,15 +249,10 @@ fn confirm_shared(
     prompt: &mut Prompt,
 ) -> Result<bool> {
     let shared = homes::target(&fleet.dir, source)?;
+    let own = fleet.reader(member);
     let others: Vec<String> = homes::owners(&fleet.dir, source)?
         .into_iter()
-        .filter(|reader| {
-            *reader
-                != Reader::Home(Home {
-                    type_name: fleet.type_name.clone(),
-                    user: member.name.clone(),
-                })
-        })
+        .filter(|reader| *reader != own)
         .map(|reader| reader.to_string())
         .collect();
     let shown = shared.strip_prefix(&fleet.dir).unwrap_or(&shared).display();
@@ -245,11 +300,12 @@ fn chezmoi_add(
     snapshot: &Snapshot,
     path: &Path,
     storage: Storage,
-) -> Result<Applied> {
+    readers: &[Reader],
+) -> Result<Vec<OwnerOnly>> {
     let args = [OsStr::new("add"), path.as_os_str()];
     if storage == Storage::Clear {
         root.output(snapshot, &args)?;
-        return Ok(Applied::Added);
+        return Ok(Vec::new());
     }
     if !member.open {
         bail!(
@@ -262,13 +318,13 @@ fn chezmoi_add(
     let open = !readable_by_others(&shown)?.is_empty();
     keep_owner_only(&shown)?;
     let args = [OsStr::new("add"), OsStr::new("--encrypt"), path.as_os_str()];
-    root.run(&own_list(fleet, member)?, snapshot, &args)?;
+    root.run(&trust::keys_of(fleet, readers)?, snapshot, &args)?;
     Ok(match open {
-        true => Applied::AddedThen(OwnerOnly {
+        true => vec![OwnerOnly {
             user: user.clone(),
             path: path.to_path_buf(),
-        }),
-        false => Applied::Added,
+        }],
+        false => Vec::new(),
     })
 }
 

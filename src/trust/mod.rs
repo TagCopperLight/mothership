@@ -580,7 +580,12 @@ fn linked_when_written(dir: &Path, file: &Path) -> Result<Option<Vec<Reader>>> {
 }
 
 pub fn readers_list(repo: &Repo, source: &Path) -> Result<Vec<String>> {
-    Ok(sealed_list(repo, source)?
+    keys_of(repo, &homes::owners(&repo.dir, source)?)
+}
+
+pub fn keys_of(repo: &Repo, readers: &[Reader]) -> Result<Vec<String>> {
+    Ok(repo
+        .sealed(readers)?
         .into_iter()
         .map(|recipient| recipient.key)
         .collect())

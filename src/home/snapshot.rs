@@ -1,4 +1,4 @@
-use crate::{system::user::User, util::file, util::hash::Fields};
+use crate::{system::user::User, util::file, util::hash::Fields, util::walk};
 use anyhow::{Context, Result, bail};
 use std::{
     collections::HashSet,
@@ -68,6 +68,30 @@ impl Snapshot {
 
     pub fn path(&self, user: &User, target: &Path) -> Result<PathBuf> {
         Ok(self.home().join(relative(&user.home, target)?))
+    }
+
+    pub fn content(&self, user: &User, target: &Path) -> Result<String> {
+        let top = self.path(user, target)?;
+        let meta = fs::symlink_metadata(&top)?;
+        let (base, entries) = match meta.is_dir() {
+            true => (top.as_path(), walk::files_with_metadata(&top)?),
+            false => {
+                let name = top.file_name().context("a snapshot of no file")?;
+                let base = top.parent().context("a snapshot of no file")?;
+                (base, vec![(PathBuf::from(name), meta)])
+            }
+        };
+        let mut fields = Fields::new();
+        for (rel, meta) in entries {
+            let path = base.join(&rel);
+            fields.add(rel.as_os_str().as_bytes());
+            fields.add(&(meta.mode() & 0o777).to_le_bytes());
+            match meta.is_symlink() {
+                true => fields.add(fs::read_link(&path)?.as_os_str().as_bytes()),
+                false => fields.add(&fs::read(&path)?),
+            }
+        }
+        Ok(fields.finish())
     }
 }
 

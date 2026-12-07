@@ -1,5 +1,5 @@
 use super::{ETC_DIR, Manifest, TYPES, USERS, credentials, type_dir, types, users};
-use crate::{home::chezmoi, secrets, services, util::walk};
+use crate::{home::chezmoi, secrets, services, util::file, util::walk};
 use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeMap,
@@ -178,6 +178,55 @@ pub fn shared(fleet_dir: &Path) -> Result<Vec<Shared>> {
             Shared { rel, readers }
         })
         .collect())
+}
+
+pub fn share(fleet_dir: &Path, home: &Path, sources: &[PathBuf]) -> Result<()> {
+    let first = sources.first().context("nothing to share")?;
+    let rel = first.strip_prefix(home)?;
+    let base = first.parent().context("no parent folder")?;
+    let shared_base = fleet_dir
+        .join(SHARED)
+        .join(rel.parent().context("no parent folder")?);
+    let files = match fs::symlink_metadata(first)?.is_dir() {
+        true => walk::files(first)?
+            .into_iter()
+            .map(|file| first.join(file))
+            .collect(),
+        false => vec![first.clone()],
+    };
+    for file in files {
+        let inside = file.strip_prefix(base)?;
+        let shared = shared_base.join(inside);
+        if fs::symlink_metadata(&shared).is_ok() {
+            bail!(
+                "{} is there already",
+                shared.strip_prefix(fleet_dir).unwrap_or(&shared).display()
+            );
+        }
+        fs::create_dir_all(shared.parent().context("no parent folder")?)?;
+        fs::rename(&file, &shared)?;
+        let rel = shared.strip_prefix(fleet_dir)?;
+        for source in sources {
+            let copy = source.parent().context("no parent folder")?.join(inside);
+            link(fleet_dir, &copy, rel)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn link(fleet_dir: &Path, path: &Path, rel: &Path) -> Result<()> {
+    let depth = path
+        .parent()
+        .and_then(|dir| dir.strip_prefix(fleet_dir).ok());
+    let mut target: PathBuf = depth
+        .into_iter()
+        .flat_map(Path::iter)
+        .map(|_| "..")
+        .collect();
+    target.push(rel);
+    file::remove_if_found(path)?;
+    fs::create_dir_all(path.parent().context("a link without a folder")?)?;
+    std::os::unix::fs::symlink(&target, path).with_context(|| format!("linking {}", path.display()))
 }
 
 pub fn shown(rel: &Path) -> String {

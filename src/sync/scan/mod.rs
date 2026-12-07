@@ -67,6 +67,7 @@ pub fn collect(dir: &Path) -> Result<Report> {
     for item in shown_items {
         shown.extend(finish(&fleet, item)?);
     }
+    home::offer_sharing(&fleet, &mut shown)?;
     sort(&fleet, &mut shown);
     Ok(Report {
         fleet,

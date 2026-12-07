@@ -7,7 +7,7 @@ use crate::{
     util::file,
     util::prompt::Prompt,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -122,7 +122,7 @@ fn share(fleet: &Fleet, wanted: &[Wanted], name: &str, prompt: &mut Prompt) -> R
     }
     let value = read_value(name, prompt)?;
     for path in linked {
-        link(&fleet.dir, path, &rel)?;
+        homes::link(&fleet.dir, path, &rel)?;
     }
     let readers = match existed {
         true => {
@@ -136,21 +136,6 @@ fn share(fleet: &Fleet, wanted: &[Wanted], name: &str, prompt: &mut Prompt) -> R
     };
     let sealed = secrets::encrypt_for(&fleet.sealed(&readers)?, value.as_bytes())?;
     file::write(&shared, &sealed, 0o644)
-}
-
-fn link(fleet_dir: &Path, path: &Path, rel: &Path) -> Result<()> {
-    let depth = path
-        .parent()
-        .and_then(|dir| dir.strip_prefix(fleet_dir).ok());
-    let mut target: PathBuf = depth
-        .into_iter()
-        .flat_map(Path::iter)
-        .map(|_| "..")
-        .collect();
-    target.push(rel);
-    file::remove_if_found(path)?;
-    fs::create_dir_all(path.parent().context("a secret without a folder")?)?;
-    std::os::unix::fs::symlink(&target, path).with_context(|| format!("linking {}", path.display()))
 }
 
 fn is_link(path: &Path) -> bool {

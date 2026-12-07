@@ -1,5 +1,5 @@
 use crate::{
-    fleet::edit::{self, Applied, OwnerOnly},
+    fleet::edit::{self, Add, Applied, OwnerOnly},
     fleet::{
         Fleet, checkout,
         stage::{self, Advance, Stage},
@@ -81,18 +81,20 @@ pub fn run(file: Option<&Path>) -> Result<()> {
     if let Some(prepared) = prepared {
         prepared.publish(fleet.admin(), Advance::Merge)?;
     }
-    for (_, owner_only) in &answers.owner_only {
+    for owner_only in answers.owner_only.iter().flat_map(|(_, all)| all) {
         owner_only.run()?;
     }
     revert_all(fleet, &answers.reverts)?;
     stage.finish()
 }
 
-#[derive(Default)]
 struct Answers<'a> {
+    items: &'a [Item],
     tally: Tally,
     reverts: Vec<(String, revert::Owned<'a>)>,
-    owner_only: Vec<(String, OwnerOnly)>,
+    owner_only: Vec<(String, Vec<OwnerOnly>)>,
+    answered: Vec<&'a Item>,
+    settled: Vec<&'a Item>,
 }
 
 enum Outcome {
@@ -102,6 +104,38 @@ enum Outcome {
 }
 
 impl<'a> Answers<'a> {
+    fn new(items: &'a [Item]) -> Self {
+        Answers {
+            items,
+            tally: Tally::default(),
+            reverts: Vec::new(),
+            owner_only: Vec::new(),
+            answered: Vec::new(),
+            settled: Vec::new(),
+        }
+    }
+
+    fn is_settled(&self, item: &Item) -> bool {
+        self.settled.iter().any(|known| std::ptr::eq(*known, item))
+    }
+
+    fn shared_with(&self, fleet: &Fleet, item: &Item, answer: Answer) -> Vec<&'a Item> {
+        let users = match answer {
+            Answer::Shared(Add::Share { users, .. })
+            | Answer::SharedSecret(Add::Share { users, .. }) => users,
+            _ => return Vec::new(),
+        };
+        self.items
+            .iter()
+            .filter(|other| other.reviewed() && other.subject == item.subject)
+            .filter(|other| {
+                other
+                    .member
+                    .is_some_and(|i| users.contains(&fleet.members[i].name))
+            })
+            .collect()
+    }
+
     fn answer(
         &mut self,
         answer: Answer,
@@ -111,6 +145,22 @@ impl<'a> Answers<'a> {
         signer: Option<&Signer>,
         prompt: &mut Prompt,
     ) -> Result<Outcome> {
+        if self.is_settled(item) {
+            bail!("the shared answer on another home settled it already");
+        }
+        let shared_with = self.shared_with(fleet, item, answer);
+        if let Some(other) = shared_with.iter().find(|other| {
+            self.answered
+                .iter()
+                .any(|known| std::ptr::eq(*known, **other))
+        }) {
+            let name = other.member.map(|i| fleet.members[i].name.as_str());
+            bail!(
+                "{}'s {} has an answer of its own already",
+                name.unwrap_or_default(),
+                other.subject
+            );
+        }
         let member = item.member.map(|i| &fleet.members[i]);
         let mut then = None;
         let mut reverts = Vec::new();
@@ -118,7 +168,10 @@ impl<'a> Answers<'a> {
             Answer::Quit | Answer::Open => {
                 unreachable!("review handles quit and open before an answer")
             }
-            Answer::Add(add) | Answer::Secret(add) => {
+            Answer::Add(add)
+            | Answer::Secret(add)
+            | Answer::Shared(add)
+            | Answer::SharedSecret(add) => {
                 let does = match item.change {
                     Change::Removed => "removes",
                     _ => "adds",
@@ -128,11 +181,12 @@ impl<'a> Answers<'a> {
                 }
                 match add.apply(fleet, member, prompt, &item.seen)? {
                     Applied::Declined => return Ok(Outcome::Declined),
-                    Applied::Added => "added to the fleet",
-                    Applied::AddedThen(owner_only) => {
-                        then = Some(owner_only);
-                        "added to the fleet"
-                    }
+                    Applied::Added => {}
+                    Applied::AddedThen(owner_only) => then = Some(owner_only),
+                }
+                match answer.shares() {
+                    true => "added to shared/",
+                    false => "added to the fleet",
                 }
             }
             Answer::Revert => {
@@ -164,6 +218,8 @@ impl<'a> Answers<'a> {
         );
         self.owner_only
             .extend(then.map(|then| (item.subject.clone(), then)));
+        self.answered.push(item);
+        self.settled.extend(shared_with);
         self.tally.count(answer);
         Ok(Outcome::Done(done))
     }
@@ -172,15 +228,17 @@ impl<'a> Answers<'a> {
 #[derive(Default)]
 struct Tally {
     added: usize,
+    shared: usize,
     reverted: usize,
     ignored: usize,
     passed: usize,
 }
 
 impl Tally {
-    fn counts(&self) -> [(usize, &'static str, Paint); 4] {
+    fn counts(&self) -> [(usize, &'static str, Paint); 5] {
         [
             (self.added, "added", Paint::Green),
+            (self.shared, "shared", Paint::Green),
             (self.reverted, "reverted", Paint::Yellow),
             (self.ignored, "ignored", Paint::Dim),
             (self.passed, "passed", Paint::Dim),
@@ -188,16 +246,21 @@ impl Tally {
     }
 
     fn parts(&self) -> Vec<String> {
-        [(self.added, "added"), (self.ignored, "ignored")]
-            .iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, what)| format!("{count} {what}"))
-            .collect()
+        [
+            (self.added, "added"),
+            (self.shared, "shared"),
+            (self.ignored, "ignored"),
+        ]
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect()
     }
 
     fn count(&mut self, answer: Answer) {
         let count = match answer {
             Answer::Add(_) | Answer::Secret(_) => &mut self.added,
+            Answer::Shared(_) | Answer::SharedSecret(_) => &mut self.shared,
             Answer::Revert => &mut self.reverted,
             Answer::Ignore => &mut self.ignored,
             Answer::Pass => &mut self.passed,
@@ -254,7 +317,7 @@ fn from_file<'a>(
         };
         picked.push((&report.shown[i], answer));
     }
-    let mut answers = Answers::default();
+    let mut answers = Answers::new(&report.shown);
     for (item, answer) in picked {
         let subject = &item.subject;
         match answers
@@ -272,7 +335,7 @@ fn from_file<'a>(
         }
     }
     let reviewed = report.shown.iter().filter(|item| item.reviewed()).count();
-    answers.tally.passed += reviewed - given.answers.len();
+    answers.tally.passed += reviewed - given.answers.len() - answers.settled.len();
     summary(&answers.tally, Style::stdout());
     Ok(answers)
 }
@@ -289,7 +352,7 @@ fn ask<'a>(
     let reviewed = queue.len();
     let mut total = reviewed;
 
-    let mut answers = Answers::default();
+    let mut answers = Answers::new(&report.shown);
     let mut last: Option<String> = None;
     let mut n = 0;
     'items: while let Some(item) = queue.pop_front() {
@@ -357,6 +420,9 @@ fn ask<'a>(
             match answers.answer(answer, item, fleet, stage, signer, prompt) {
                 Ok(Outcome::Done(done)) => {
                     last = Some(format!("{}: {done}", style::clean(&item.subject)));
+                    let before = queue.len();
+                    queue.retain(|queued| !answers.is_settled(queued));
+                    total -= before - queue.len();
                     break;
                 }
                 Ok(Outcome::Declined) => {}
