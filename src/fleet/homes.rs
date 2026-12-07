@@ -1,4 +1,4 @@
-use super::{ETC_DIR, ROOT_SECRETS, TYPES, USERS, type_dir, types, users};
+use super::{ETC_DIR, Manifest, TYPES, USERS, credentials, type_dir, types, users};
 use crate::{home::chezmoi, secrets, services, util::walk};
 use anyhow::{Context, Result, bail};
 use std::{
@@ -41,6 +41,7 @@ impl fmt::Display for Home {
 pub enum Reader {
     Root(String),
     Home(Home),
+    Machine(String),
 }
 
 impl Reader {
@@ -48,13 +49,7 @@ impl Reader {
         match self {
             Reader::Root(type_name) => type_dir(fleet_dir, type_name),
             Reader::Home(home) => home.dir(fleet_dir),
-        }
-    }
-
-    pub fn type_name(&self) -> &str {
-        match self {
-            Reader::Root(type_name) => type_name,
-            Reader::Home(home) => &home.type_name,
+            Reader::Machine(_) => fleet_dir.join(credentials::DIR),
         }
     }
 }
@@ -64,12 +59,17 @@ impl fmt::Display for Reader {
         match self {
             Reader::Root(type_name) => write!(f, "{type_name}/root"),
             Reader::Home(home) => home.fmt(f),
+            Reader::Machine(name) => write!(f, "the probe on {name}"),
         }
     }
 }
 
 pub fn readers(fleet_dir: &Path) -> Result<Vec<Reader>> {
-    let mut all = Vec::new();
+    let mut all: Vec<Reader> = Manifest::read(fleet_dir)?
+        .probe_host()
+        .map(|name| Reader::Machine(name.to_owned()))
+        .into_iter()
+        .collect();
     for type_name in types(fleet_dir)? {
         all.push(Reader::Root(type_name.clone()));
         for user in users(&type_dir(fleet_dir, &type_name))? {
@@ -82,7 +82,7 @@ pub fn readers(fleet_dir: &Path) -> Result<Vec<Reader>> {
     Ok(all)
 }
 
-const ROOT_PLACES: [&str; 3] = [ETC_DIR, services::SERVICES, ROOT_SECRETS];
+const ROOT_PLACES: [&str; 2] = [ETC_DIR, services::SERVICES];
 
 pub struct Shared {
     pub rel: PathBuf,
@@ -134,6 +134,9 @@ fn check_private(fleet_dir: &Path, source: &Path, rel: &Path) -> Result<()> {
 }
 
 pub fn owners(fleet_dir: &Path, source: &Path) -> Result<Vec<Reader>> {
+    if let Some(host) = credentials::host_of(fleet_dir, source) {
+        return credentials::readers(fleet_dir, host);
+    }
     let is_link = fs::symlink_metadata(source).is_ok_and(|meta| meta.is_symlink());
     if !is_link {
         return Ok(vec![owner(fleet_dir, source)?]);
@@ -207,7 +210,7 @@ fn all(fleet_dir: &Path) -> Result<Vec<Home>> {
         .into_iter()
         .filter_map(|reader| match reader {
             Reader::Home(home) => Some(home),
-            Reader::Root(_) => None,
+            Reader::Root(_) | Reader::Machine(_) => None,
         })
         .collect())
 }

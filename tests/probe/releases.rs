@@ -13,6 +13,7 @@ fn watched(version: &str, mine: bool) -> Watched {
         release: Release {
             repo: "me/psst".into(),
             version: version.into(),
+            private: false,
             binaries: BTreeMap::from([(
                 "psst".to_owned(),
                 Binary {

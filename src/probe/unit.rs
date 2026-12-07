@@ -1,6 +1,9 @@
 use super::state::State;
 use crate::{
-    fleet::{Fleet, checkout},
+    fleet::{
+        Fleet, checkout,
+        credentials::{self, Host},
+    },
     services::{self, Action},
     sync::item::{Change, Item, Section},
     sync::kind::Kind,
@@ -16,6 +19,7 @@ pub const SIGNING: &str = "signing";
 pub const SSH: &str = "ssh";
 pub const GITHUB_TOKEN: &str = "github-token";
 pub const LOGINS: &str = "docker-config.json";
+pub const GITHUB_CREDENTIAL: &str = "github.com";
 pub const SERVICE: &str = "/etc/systemd/system/mothership-probe.service";
 pub const TIMER: &str = "/etc/systemd/system/mothership-probe.timer";
 pub const TIMER_NAME: &str = "mothership-probe.timer";
@@ -38,6 +42,7 @@ pub fn known() -> Vec<PathBuf> {
         key_path(SIGNING),
         key_path(SSH),
         key_path(LOGINS),
+        key_path(GITHUB_CREDENTIAL),
         PathBuf::from(SERVICE),
         PathBuf::from(TIMER),
     ]
@@ -45,15 +50,11 @@ pub fn known() -> Vec<PathBuf> {
 
 fn service(fleet: &Fleet) -> Result<String> {
     let mut credentials = String::new();
-    for name in [SIGNING, SSH, GITHUB_TOKEN] {
+    for name in [SIGNING, SSH, GITHUB_TOKEN, LOGINS, GITHUB_CREDENTIAL] {
         let path = key_path(name);
         if path.exists() {
             credentials.push_str(&format!("LoadCredential={name}:{}\n", path.display()));
         }
-    }
-    if services::token_path(fleet).exists() {
-        let path = key_path(LOGINS);
-        credentials.push_str(&format!("LoadCredential={LOGINS}:{}\n", path.display()));
     }
     let origin = checkout::origin(fleet.admin())?;
     Ok(format!(
@@ -69,6 +70,25 @@ fn service(fleet: &Fleet) -> Result<String> {
         update::BINARY,
         fleet.name
     ))
+}
+
+type ProbeFiles = [(&'static str, Option<Vec<u8>>); 2];
+
+fn fleet_keys(fleet: &Fleet) -> Result<ProbeFiles> {
+    let logins = credentials::for_probe(fleet, Host::Ghcr)?
+        .map(|token| services::login(fleet, &token))
+        .transpose()?;
+    let github = credentials::for_probe(fleet, Host::GitHub)?.map(String::into_bytes);
+    Ok([(LOGINS, logins), (GITHUB_CREDENTIAL, github)])
+}
+
+fn keys_written(keys: &ProbeFiles) -> Result<bool> {
+    for (name, bytes) in keys {
+        if file::read(&key_path(name))? != *bytes {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn written(path: &str) -> Result<Option<String>> {
@@ -96,11 +116,25 @@ pub fn items(fleet: &Fleet) -> Result<Vec<Item>> {
                     .because("`sudo mothership apply` creates them"),
             );
         } else {
-            let logins_current = !fleet.etc_open()
-                || file::read(&key_path(LOGINS))? == services::docker_config(fleet)?;
+            let fleet_keys = match fleet.etc_open() {
+                true => Some(fleet_keys(fleet)),
+                false => None,
+            };
+            let keys_current = match fleet_keys {
+                None => true,
+                Some(Ok(keys)) => keys_written(&keys)?,
+                Some(Err(error)) => {
+                    items.push(
+                        Item::new(Kind::Container, Change::Unreadable, "probe", "credentials")
+                            .noting(format!("{error:#}"))
+                            .because("the probe follows private sources with them"),
+                    );
+                    true
+                }
+            };
             let current = written(SERVICE)?.as_deref() == Some(service(fleet)?.as_str())
                 && written(TIMER)?.as_deref() == Some(TIMER_TEXT)
-                && logins_current
+                && keys_current
                 && Path::new("/etc/systemd/system/timers.target.wants")
                     .join(TIMER_NAME)
                     .exists();
@@ -159,9 +193,11 @@ pub fn install(fleet: &Fleet) -> Result<()> {
              systemd for it: the type must list nss-systemd (libnss-systemd on Debian)"
         );
     }
-    match services::docker_config(fleet)? {
-        Some(bytes) => file::write(&key_path(LOGINS), &bytes, 0o600)?,
-        None => drop(file::remove_if_found(&key_path(LOGINS))?),
+    for (name, bytes) in fleet_keys(fleet)? {
+        match bytes {
+            Some(bytes) => file::write(&key_path(name), &bytes, 0o600)?,
+            None => drop(file::remove_if_found(&key_path(name))?),
+        }
     }
     file::write(Path::new(SERVICE), service(fleet)?.as_bytes(), 0o644)?;
     file::write(Path::new(TIMER), TIMER_TEXT.as_bytes(), 0o644)?;
@@ -171,7 +207,9 @@ pub fn install(fleet: &Fleet) -> Result<()> {
 
 pub fn remove() -> Result<()> {
     cmd::root("systemctl", &["disable", "--now", "--", TIMER_NAME])?;
-    file::remove_if_found(&key_path(LOGINS))?;
+    for name in [LOGINS, GITHUB_CREDENTIAL] {
+        file::remove_if_found(&key_path(name))?;
+    }
     file::remove_if_found(Path::new(SERVICE))?;
     file::remove_if_found(Path::new(TIMER))?;
     cmd::root("systemctl", &["daemon-reload"])

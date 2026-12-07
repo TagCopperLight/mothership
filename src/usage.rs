@@ -2,7 +2,7 @@ use crate::util::file;
 use anyhow::Result;
 use std::path::Path;
 
-const COMMANDS: [(&str, &str, &str); 10] = [
+const COMMANDS: [(&str, &str, &str); 11] = [
     ("scan", " [--json]", "show what differs from the fleet"),
     (
         "review",
@@ -22,10 +22,11 @@ const COMMANDS: [(&str, &str, &str); 10] = [
         "let a machine in, with its --option and keys",
     ),
     ("retire", " <host>", "remove a machine's keys"),
+    ("secret", " <service> <name>", "encrypt a service's secret"),
     (
-        "secret",
-        " <service> <name>",
-        "encrypt a service's secret, or a type's token",
+        "credential",
+        " <host>",
+        "encrypt the token for a host's private sources",
     ),
     (
         "install",

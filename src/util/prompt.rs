@@ -159,6 +159,10 @@ impl Prompt {
         self.typed(question, false, false)
     }
 
+    pub fn hidden_or_empty(&mut self, question: &str) -> Result<String> {
+        self.typed(question, false, true)
+    }
+
     pub fn choose(&mut self, question: &str, choices: &[Choice]) -> Result<usize> {
         match choices {
             [] => bail!("{question}: there is nothing to choose from"),

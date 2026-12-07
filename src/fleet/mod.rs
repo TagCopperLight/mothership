@@ -23,6 +23,7 @@ use std::{
 
 pub mod checkout;
 mod config;
+pub mod credentials;
 pub mod edit;
 pub mod git;
 pub mod homes;
@@ -126,7 +127,6 @@ pub const LAYERS: &str = "layers";
 pub const SYSTEM_TOML: &str = "system.toml";
 pub const USER_TOML: &str = "user.toml";
 pub const ETC_DIR: &str = "etc";
-pub const ROOT_SECRETS: &str = "secrets";
 const IGNORE: &str = "ignore.txt";
 pub const USERS: &str = "users";
 

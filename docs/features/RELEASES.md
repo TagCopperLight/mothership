@@ -24,13 +24,13 @@ binaries.snitch = { asset = "snitch-x86_64", sha256 = "…" }
 binaries.psst = { asset = "psst-x86_64", sha256 = "…" }
 ```
 
-A private repo's releases need a GitHub token that can read the repo's contents, in the type's `secrets/github-token.age`: `mothership secret [<type>/]github-token` encrypts it for the type's root keys and the recovery key, or the file links a shared secret, such as the token a user's `gh` logs in with. Without it, apply downloads from the public address, which a private repo doesn't answer.
+A private repo's release adds `private = true`, and apply downloads it with the fleet's credential for `github.com` ([SECRETS](SECRETS.md#credentials-for-private-sources)).
 
 `version` names the release of tag `v<version>`. Each binary goes to `/usr/local/bin/<name>`, owned by root and executable by everyone, from the release asset `asset`. `sha256` is the hash of that asset, as GitHub lists it for the release. The name `mothership` is refused, since mothership updates itself ([TRUST](TRUST.md#motherships-own-updates)). One block holds every binary of a repo, so they all move to a new version together.
 
 ### Apply
 
-Apply downloads each asset the fleet added or changed. When the type has a GitHub token, it finds the asset in the release of that tag through GitHub's API and downloads it with the token; otherwise from the release's public download address. It checks the asset's hash, and writes it through a temporary file it then renames, so a running program keeps its old binary until the switch. It records each binary's hash in `/var/lib/mothership/applied.json`. When the fleet changes or drops a binary, apply replaces or deletes it only when the machine still holds the bytes apply wrote. Otherwise it leaves the file alone and reports it.
+Apply downloads each asset the fleet added or changed: a public release's from its download address, a private one's through GitHub's API with the credential. It checks the asset's hash, and writes it through a temporary file it then renames, so a running program keeps its old binary until the switch. It records each binary's hash in `/var/lib/mothership/applied.json`. When the fleet changes or drops a binary, apply replaces or deletes it only when the machine still holds the bytes apply wrote. Otherwise it leaves the file alone and reports it.
 
 After replacing binaries, apply restarts every running unit of the type's `services` list whose command is one of them: systemd gives each unit's command, drop-ins included. Apply keeps the old binaries until the restarted units stay up for 30 seconds. When one fails, apply puts the old binaries back, restarts the units again, and shows the release under "Needs attention" without trying that version again until the fleet changes. Apply lists the units it restarted. A unit that starts the binary through a shell or a script, a user unit, or a program outside systemd keeps the old binary until it starts again.
 

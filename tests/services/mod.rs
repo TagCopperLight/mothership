@@ -22,6 +22,10 @@ fn a_service_pins_images_with_versions_and_digests() {
     assert!(err(&toml("1").replace("ghcr.io/me/app", "app:1")).contains("without a tag"));
     assert!(err("").contains("it pins no image"));
     parse(&toml("1").replace("ghcr.io/me/app", "localhost:5000/app")).unwrap();
+    let private = toml("1") + "private = true\n";
+    assert!(parse(&private).unwrap()["app"].private);
+    let elsewhere = private.replace("ghcr.io/me/app", "localhost:5000/app");
+    assert!(err(&elsewhere).contains("logs in to ghcr.io only"));
 }
 
 #[test]

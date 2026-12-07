@@ -10,6 +10,7 @@ fn caddy() -> Image {
         repo: None,
         dockerfile: None,
         recipe: true,
+        private: false,
         ports: Vec::new(),
         callers: Default::default(),
         health: None,

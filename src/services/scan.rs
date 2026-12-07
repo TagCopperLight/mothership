@@ -180,12 +180,27 @@ fn login_item(fleet: &Fleet) -> Result<Option<Item>> {
     let Some(user) = account::user()? else {
         return Ok(None);
     };
-    if user.read(&account::logins(&user))? == super::docker_config(fleet)? {
+    let wanted = match super::docker_config(fleet) {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            return Ok(Some(fleet_item(
+                Item::new(
+                    Kind::Container,
+                    Change::Unreadable,
+                    "registry login",
+                    "credential",
+                )
+                .noting(format!("{error:#}"))
+                .because("the services pull their private images with it"),
+            )));
+        }
+    };
+    if user.read(&account::logins(&user))? == wanted {
         return Ok(None);
     }
     Ok(Some(fleet_item(
         Item::new(Kind::Container, Change::Edited, "registry login", "changed")
-            .noting("the fleet's registry token differs from the one the services' Docker uses")
+            .noting("the fleet's ghcr.io credential differs from the one the services' Docker uses")
             .reverting(Action::Login),
     )))
 }
@@ -201,7 +216,7 @@ fn service_items(
     service: &Service,
     entry: Option<&Deployed>,
 ) -> Result<Vec<Item>> {
-    let sealed = !service.secret_files()?.is_empty() || super::token_path(fleet).exists();
+    let sealed = !service.secret_files()?.is_empty() || super::private_images(fleet);
     if sealed && !fleet.etc_open() {
         return Ok(vec![Item::locked(Kind::Container, &service.name)]);
     }

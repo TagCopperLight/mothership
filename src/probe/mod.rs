@@ -93,9 +93,13 @@ where
 fn round(setting: &Setting, state: &mut State) -> Result<()> {
     let now = crate::util::time::now()?;
     let credential = |name: &str| file::read(&setting.credentials.join(name));
-    let token = credential(unit::GITHUB_TOKEN)?
-        .map(|bytes| Ok::<_, anyhow::Error>(String::from_utf8(bytes)?.trim().to_owned()))
-        .transpose()?;
+    let text = |name: &str| {
+        credential(name)?
+            .map(|bytes| Ok::<_, anyhow::Error>(String::from_utf8(bytes)?.trim().to_owned()))
+            .transpose()
+    };
+    let token = text(unit::GITHUB_TOKEN)?;
+    let releases_token = text(unit::GITHUB_CREDENTIAL)?.or_else(|| token.clone());
     let dir = setting.state.join("fleet.git");
     let ssh = format!(
         "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}",
@@ -154,7 +158,7 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
     plan::keep_notices(state, &keys);
     let found = plan::plan(&watched, &registry, state, now, round, &verify);
     let releases_get = |url: &str| -> Result<Vec<u8>> {
-        let headers = release::github_headers(token.as_deref(), release::JSON);
+        let headers = release::github_headers(releases_token.as_deref(), release::JSON);
         Ok(Curl
             .send(&Request {
                 method: "GET",

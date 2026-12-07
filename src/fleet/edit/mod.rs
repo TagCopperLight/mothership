@@ -1,3 +1,4 @@
+pub mod credential;
 mod doc;
 mod etc;
 mod home;

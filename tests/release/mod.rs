@@ -20,6 +20,9 @@ fn a_release_names_its_binaries_by_asset_and_hash() {
         "https://github.com/me/psst/releases/download/v1.2.0/psst-relay-x86_64"
     );
     check(&releases).unwrap();
+    assert!(!release.private);
+    let private = system("1.2.0", &hex(1), "").replace("version =", "private = true\nversion =");
+    assert!(parse(&private).unwrap()["psst"].private);
 }
 
 #[test]
@@ -43,9 +46,11 @@ fn check_refuses_what_could_land_elsewhere_or_twice() {
 
 type Asked = Vec<(String, Vec<String>)>;
 
-fn served(token: Option<&str>, sha256: &str) -> (Result<Vec<u8>>, Asked) {
-    let releases = parse(&system("1.2.0", sha256, "")).unwrap();
-    let release = &releases["psst"];
+fn served(private: bool, sha256: &str) -> (Result<Vec<u8>>, Asked) {
+    let mut releases = parse(&system("1.2.0", sha256, "")).unwrap();
+    let release = releases.get_mut("psst").unwrap();
+    release.private = private;
+    let release = &*release;
     let asked = std::cell::RefCell::new(Vec::new());
     let get = |url: &str, headers: &[String]| {
         asked.borrow_mut().push((url.to_owned(), headers.to_vec()));
@@ -58,13 +63,17 @@ fn served(token: Option<&str>, sha256: &str) -> (Result<Vec<u8>>, Asked) {
             _ => b"binary".to_vec(),
         })
     };
-    let bytes = download(&get, token, release, &release.binaries["psst-relay"]);
+    let token = || match private {
+        true => Ok("ghp_x".to_owned()),
+        false => panic!("a public release opens no credential"),
+    };
+    let bytes = download(&get, &token, release, &release.binaries["psst-relay"]);
     (bytes, asked.into_inner())
 }
 
 #[test]
 fn a_public_release_downloads_without_the_api() {
-    let (bytes, asked) = served(None, &hash::sha256(b"binary"));
+    let (bytes, asked) = served(false, &hash::sha256(b"binary"));
     assert_eq!(bytes.unwrap(), b"binary");
     assert_eq!(
         asked,
@@ -76,8 +85,8 @@ fn a_public_release_downloads_without_the_api() {
 }
 
 #[test]
-fn a_token_downloads_the_asset_through_the_api() {
-    let (bytes, asked) = served(Some("ghp_x"), &hash::sha256(b"binary"));
+fn a_private_release_downloads_through_the_api_with_the_credential() {
+    let (bytes, asked) = served(true, &hash::sha256(b"binary"));
     assert_eq!(bytes.unwrap(), b"binary");
     let urls: Vec<&str> = asked.iter().map(|(url, _)| url.as_str()).collect();
     assert_eq!(
@@ -95,7 +104,7 @@ fn a_token_downloads_the_asset_through_the_api() {
             .1
             .contains(&"Accept: application/octet-stream".to_owned())
     );
-    let (bytes, _) = served(Some("ghp_x"), &hex(1));
+    let (bytes, _) = served(true, &hex(1));
     assert!(bytes.is_err());
 }
 
@@ -120,6 +129,7 @@ fn the_probe_may_move_only_versions_and_hashes() {
         system("1.3.0", &hex(2), "").replace("me/psst", "thief/psst"),
         system("1.3.0", &hex(2), "").replace("psst-relay-x86_64", "other"),
         system("1.3.0", &hex(2), "").replace("psst-relay =", "psst ="),
+        system("1.3.0", &hex(2), "").replace("version =", "private = true\nversion ="),
     ] {
         assert!(versions_only(&before, &after).is_err(), "{after}");
     }

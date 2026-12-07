@@ -44,6 +44,7 @@ fn watched(version: &str, repo: Option<&str>) -> Watched {
             repo: repo.map(str::to_owned),
             dockerfile: None,
             recipe: false,
+            private: false,
             ports: Vec::new(),
             callers: Default::default(),
             health: None,

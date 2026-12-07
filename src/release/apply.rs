@@ -1,6 +1,9 @@
 use super::{Binary, Release, owner, state::Failed};
 use crate::{
-    fleet::Fleet,
+    fleet::{
+        Fleet,
+        credentials::{self, Host},
+    },
     system::systemd::{self, Shown},
     util::log::{self, Level},
     util::{cmd, file},
@@ -45,14 +48,9 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
     };
     let releases = &fleet.system.releases;
     let mut failed = Failed::load()?;
-    let token = super::token(fleet)?;
+    let token = || credentials::open(fleet, Host::GitHub);
     let download = |release: &Release, binary: &Binary| {
-        super::download(
-            &crate::util::http::download_with,
-            token.as_deref(),
-            release,
-            binary,
-        )
+        super::download(&crate::util::http::download_with, &token, release, binary)
     };
     let swapped = swap(
         releases,

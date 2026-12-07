@@ -49,6 +49,7 @@ fn releases(sha256: &str) -> BTreeMap<String, Release> {
         Release {
             repo: "me/psst".into(),
             version: "1.3.0".into(),
+            private: false,
             binaries: BTreeMap::from([(
                 "psst-relay".to_owned(),
                 Binary {

@@ -19,7 +19,15 @@ pub use apply::{Action, problems, run};
 pub use check::Check;
 pub use port::{Network, Port, Published};
 
-use crate::{fleet::Fleet, secrets::Keys, system::host, util::walk};
+use crate::{
+    fleet::{
+        Fleet,
+        credentials::{self, Host},
+    },
+    secrets::Keys,
+    system::host,
+    util::walk,
+};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +65,8 @@ pub struct Image {
     pub dockerfile: Option<String>,
     #[serde(default)]
     pub recipe: bool,
+    #[serde(default)]
+    pub private: bool,
     #[serde(default, deserialize_with = "port::by_network")]
     pub ports: Vec<Published>,
     #[serde(default)]
@@ -107,6 +117,12 @@ impl Image {
             && repo.split('/').count() != 2
         {
             bail!("{repo} isn't a GitHub repository like owner/name");
+        }
+        if self.private && Host::of_image(&self.image).is_none() {
+            bail!(
+                "{} is private, and mothership logs in to ghcr.io only",
+                self.image
+            );
         }
         if self.recipe && self.repo.is_some() {
             bail!("{} comes either from a recipe or from a repo", self.image);
@@ -228,9 +244,6 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, Image>> {
     parse_toml(text).map(|parsed| parsed.images)
 }
 
-pub const TOKEN: &str = "ghcr-token.age";
-const GHCR: &str = "ghcr.io";
-
 pub fn sealed(type_dir: &Path) -> Result<Vec<PathBuf>> {
     let dir = type_dir.join(SERVICES);
     Ok(walk::files(&dir)?
@@ -262,35 +275,34 @@ pub fn ask_republished(fleet: &Fleet, ask: &mut dyn FnMut(&str) -> Result<bool>)
     unconfirmed.save()
 }
 
-pub fn token_path(fleet: &Fleet) -> PathBuf {
-    fleet.type_dir.join(SERVICES).join(TOKEN)
+pub fn private_images(fleet: &Fleet) -> bool {
+    fleet
+        .services
+        .iter()
+        .flat_map(|service| service.images.values())
+        .any(|image| image.private)
 }
 
-pub fn token(fleet: &Fleet) -> Result<Option<Vec<u8>>> {
-    let path = token_path(fleet);
-    match fs::symlink_metadata(&path).is_ok() {
-        true => fleet.root_keys().decrypt(&path).map(Some),
+pub fn docker_config(fleet: &Fleet) -> Result<Option<Vec<u8>>> {
+    match private_images(fleet) {
+        true => login(fleet, &credentials::open(fleet, Host::Ghcr)?).map(Some),
         false => Ok(None),
     }
 }
 
-pub fn docker_config(fleet: &Fleet) -> Result<Option<Vec<u8>>> {
-    let Some(token) = token(fleet)? else {
-        return Ok(None);
-    };
+pub fn login(fleet: &Fleet, token: &str) -> Result<Vec<u8>> {
     let origin = crate::fleet::checkout::origin(fleet.admin())?;
     let repo = crate::trust::github::repo(&origin).with_context(|| {
-        format!("{TOKEN} is a ghcr.io token, and the fleet's origin {origin} isn't on GitHub to name its user")
+        format!("ghcr.io logs in as the fleet's GitHub user, and the fleet's origin {origin} isn't on GitHub")
     })?;
     let user = repo.split('/').next().expect("split gives one part");
-    let token = String::from_utf8(token).with_context(|| format!("{TOKEN} isn't text"))?;
-    Ok(Some(login_file(user, token.trim())))
+    Ok(login_file(user, token))
 }
 
 pub fn login_file(user: &str, token: &str) -> Vec<u8> {
     use base64::Engine;
     let auth = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{token}"));
-    serde_json::json!({ "auths": { GHCR: { "auth": auth } } })
+    serde_json::json!({ "auths": { Host::Ghcr.name(): { "auth": auth } } })
         .to_string()
         .into_bytes()
 }

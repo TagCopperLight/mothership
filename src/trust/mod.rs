@@ -9,6 +9,7 @@ pub mod verify;
 use crate::{
     fleet::{
         self, Fleet, Machine, Repo, TYPES, checkout,
+        credentials::{self, Host},
         git::{GIT_DIR, Git, short},
         homes::{self, Home, Reader},
         machines::{self, Entry, Machines, probe_name, same_key},
@@ -16,7 +17,7 @@ use crate::{
         sync::CHECKED,
     },
     home::chezmoi,
-    probe, release,
+    probe,
     secrets::{
         AGE, Keys, ROOT_KEY, Recipient, Storage, encrypt_for, key_path, make_key, public, root_key,
         user_key,
@@ -661,13 +662,13 @@ fn secrets_of(fleet: &Fleet, reader: &Reader) -> Result<Vec<Secret>> {
                     all.push(secret(fleet, shown, file.source)?);
                 }
             }
-            let token = release::token_path(&type_dir);
-            let token = fs::symlink_metadata(&token).is_ok().then_some(token);
-            for path in services::sealed(&type_dir)?.into_iter().chain(token) {
+            for path in services::sealed(&type_dir)? {
                 let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
                 all.push(secret(fleet, shown, path)?);
             }
+            all.extend(credentials_of(fleet, reader)?);
         }
+        Reader::Machine(_) => all.extend(credentials_of(fleet, reader)?),
         Reader::Home(home) => {
             let source = home.source(&fleet.dir);
             for rel in walk::files(&source)? {
@@ -678,6 +679,20 @@ fn secrets_of(fleet: &Fleet, reader: &Reader) -> Result<Vec<Secret>> {
         }
     }
     all.sort_by(|a, b| a.shown.cmp(&b.shown));
+    Ok(all)
+}
+
+fn credentials_of(fleet: &Fleet, reader: &Reader) -> Result<Vec<Secret>> {
+    let mut all = Vec::new();
+    for host in Host::ALL {
+        let path = credentials::path(&fleet.dir, host);
+        if fs::symlink_metadata(&path).is_ok()
+            && credentials::readers(&fleet.dir, host)?.contains(reader)
+        {
+            let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
+            all.push(secret(fleet, shown, path)?);
+        }
+    }
     Ok(all)
 }
 

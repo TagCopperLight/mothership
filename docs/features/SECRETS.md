@@ -52,6 +52,16 @@ Giving a new reader a copy means opening the file key first, so only a reader ca
 
 A secret several homes or types need sits once in `shared/.secrets/`, and each place that needs it links to it. It's encrypted for every list that links it. A new link opens nothing by itself: the next command that encrypts the secret again asks before adding the new list.
 
+### Credentials for private sources
+
+A private release or image needs a login to the host that serves it. The fleet holds one credential per host, in `credentials/<host>.age`, such as `credentials/github.com.age` for private repos' releases and `credentials/ghcr.io.age` for private images. A release or image marks itself `private = true`. Each credential is encrypted for the root list of every type that uses a private source on its host, for the root key of the probe's machine, and for the recovery key. A type with only public sources on a host doesn't open its credential.
+
+For github.com, a fine-grained token that only reads the contents of the private repos is enough; ghcr.io takes a classic token with only `read:packages`. `mothership credential <host>` reads the token and encrypts it for those keys.
+
+A push that marks a source private in another type opens nothing by itself. Apply on a machine of that type reports the credential it lacks, and `mothership credential <host>` run again without a new value encrypts the current one for the new type, after asking. Any machine that opens the credential can run it.
+
+Apply uses the credential for private sources only. When the probe is installed, root writes the credentials it opens into the probe's keys, and scan reports them when they differ from the fleet's, so the probe follows the same private sources as apply.
+
 ### Apply and scan
 
 Root decrypts `/etc` and container secrets with its own key, and each user's chezmoi decrypts that user's home with the user's key. A secret the machine can't open yet is skipped and listed. Scan compares the decrypted version, so a changed secret shows up like any other difference.

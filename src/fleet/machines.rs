@@ -116,13 +116,14 @@ impl Entry {
         self.signs.clone().into_iter().chain(probe)
     }
 
-    fn opens(&self, reader: &Reader) -> Option<&str> {
-        if self.device_type != reader.type_name() {
-            return None;
-        }
+    fn opens(&self, name: &str, reader: &Reader) -> Option<&str> {
         match reader {
-            Reader::Root(_) => self.keys.age.as_deref(),
-            Reader::Home(home) => self.users.get(&home.user)?.age.as_deref(),
+            Reader::Root(type_name) if self.device_type == *type_name => self.keys.age.as_deref(),
+            Reader::Machine(machine) if name == machine => self.keys.age.as_deref(),
+            Reader::Home(home) if self.device_type == home.type_name => {
+                self.users.get(&home.user)?.age.as_deref()
+            }
+            _ => None,
         }
     }
 }
@@ -286,7 +287,7 @@ impl Machines {
             for (name, entry) in &self.0 {
                 let signs = entry.signs.as_ref().filter(|reach| reach.covers(&folder));
                 let root = signs.and(entry.keys.age.as_deref());
-                for key in entry.opens(reader).into_iter().chain(root) {
+                for key in entry.opens(name, reader).into_iter().chain(root) {
                     if !all.iter().any(|known| known.key == key) {
                         all.push(Recipient {
                             name: name.clone(),
