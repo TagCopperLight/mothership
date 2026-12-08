@@ -1,5 +1,4 @@
 packages = [
-  # What every machine needs
   "ca-certificates",
   "chezmoi",
   "curl",
@@ -7,7 +6,6 @@ packages = [
   "git",
   "sudo",
   "ucf",
-  # Apps
   "alpha",
   "gamma",
 ]

@@ -1,5 +1,4 @@
 packages = [
-  # What every machine needs
   "base",
   "base-devel",
   "git",
@@ -9,7 +8,6 @@ packages = [
   "uv",
   "dconf",
   "openssh",
-  # Apps
   "alpha",
   "gamma",
 ]
