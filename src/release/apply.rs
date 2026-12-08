@@ -1,12 +1,12 @@
 use super::{Binary, Release, owner, state::Failed};
 use crate::{
     fleet::{
-        Fleet,
+        Fleet, Member,
         credentials::{self, Host},
     },
     system::systemd::{self, Shown},
+    util::file,
     util::log::{self, Level},
-    util::{cmd, file},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -34,32 +34,69 @@ impl Change {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    System,
+    User(String),
+}
+
+impl Scope {
+    fn label(&self, unit: &str) -> String {
+        match self {
+            Scope::System => unit.to_owned(),
+            Scope::User(user) => format!("{unit} ({user})"),
+        }
+    }
+}
+
+type Show<'a> = &'a dyn Fn(&Scope, &[&str]) -> Result<Vec<Shown>>;
+type Restart<'a> = &'a dyn Fn(&Scope, &[&str]) -> Result<()>;
+
 pub struct Units<'a> {
-    pub show: &'a dyn Fn(&[&str]) -> Result<Vec<Shown>>,
-    pub restart: &'a dyn Fn(&[&str]) -> Result<()>,
+    pub show: Show<'a>,
+    pub restart: Restart<'a>,
     pub pause: &'a dyn Fn(Duration),
 }
 
 pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
     let units = Units {
-        show: &systemd::show,
-        restart: &|units| cmd::root("systemctl", &[&["restart", "--"][..], units].concat()),
+        show: &|scope, units| match scope {
+            Scope::System => systemd::show(units),
+            Scope::User(name) => {
+                let user = fleet
+                    .members
+                    .iter()
+                    .find(|member| member.name == *name)
+                    .map(Member::user)
+                    .with_context(|| format!("no member named {name}"))?;
+                systemd::show_user(user, units)
+            }
+        },
+        restart: &|scope, units| match scope {
+            Scope::System => systemd::restart(units),
+            Scope::User(name) => systemd::restart_user(name, units),
+        },
         pause: &thread::sleep,
     };
+    let mut services = Vec::new();
+    if !fleet.system.services.is_empty() {
+        services.push((Scope::System, fleet.system.services.as_slice()));
+    }
+    for member in &fleet.members {
+        if !member.config.user_services.is_empty() {
+            services.push((
+                Scope::User(member.name.clone()),
+                member.config.user_services.as_slice(),
+            ));
+        }
+    }
     let releases = &fleet.system.releases;
     let mut failed = Failed::load()?;
     let token = || credentials::open(fleet, Host::GitHub);
     let download = |release: &Release, binary: &Binary| {
         super::download(&crate::util::http::download_with, &token, release, binary)
     };
-    let swapped = swap(
-        releases,
-        &fleet.system.services,
-        changes,
-        &download,
-        &units,
-        &mut failed,
-    )?;
+    let swapped = swap(releases, &services, changes, &download, &units, &mut failed)?;
     failed.save()?;
     for name in swapped.releases {
         let version = &releases[name].version;
@@ -78,12 +115,13 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
 
 pub struct Swapped<'a> {
     releases: BTreeSet<&'a str>,
+    restarted: Vec<String>,
     failure: Option<String>,
 }
 
 pub fn swap<'a>(
     releases: &'a BTreeMap<String, Release>,
-    services: &[String],
+    services: &[(Scope, &[String])],
     changes: &[&Change],
     download: &dyn Fn(&Release, &Binary) -> Result<Vec<u8>>,
     units: &Units,
@@ -115,35 +153,59 @@ pub fn swap<'a>(
         .filter(|(_, bytes, _)| bytes.is_some())
         .map(|(path, ..)| *path)
         .collect();
-    let services: Vec<&str> = services.iter().map(String::as_str).collect();
-    let running: Vec<Shown> = (units.show)(&services)?
-        .into_iter()
-        .filter(|shown| {
-            shown.running() && shown.programs.iter().any(|p| paths.contains(&p.as_path()))
-        })
-        .collect();
     let mut swapped = Swapped {
         releases: touched,
+        restarted: Vec::new(),
         failure: None,
     };
+    if paths.is_empty() {
+        return Ok(swapped);
+    }
+    let mut running = Vec::new();
+    for (scope, list) in services {
+        let names: Vec<&str> = list.iter().map(String::as_str).collect();
+        let found: Vec<Shown> = (units.show)(scope, &names)?
+            .into_iter()
+            .filter(|shown| {
+                shown.running() && shown.programs.iter().any(|p| paths.contains(&p.as_path()))
+            })
+            .collect();
+        if !found.is_empty() {
+            running.push((scope.clone(), found));
+        }
+    }
     if running.is_empty() {
         return Ok(swapped);
     }
-    let names: Vec<&str> = running.iter().map(|shown| shown.unit.as_str()).collect();
-    (units.restart)(&names)?;
-    println!("Restarted {}", names.join(", "));
-    let Err(why) = watch(units, &running) else {
+    let labels: Vec<String> = running
+        .iter()
+        .flat_map(|(scope, group)| group.iter().map(|shown| scope.label(&shown.unit)))
+        .collect();
+    let outcome = restart_all(units, &running).and_then(|()| {
+        println!("Restarted {}", labels.join(", "));
+        swapped.restarted = labels;
+        watch(units, &running)
+    });
+    let Err(why) = outcome else {
         return Ok(swapped);
     };
     for (path, _, old) in &new {
         put(path, old.as_deref())?;
     }
-    (units.restart)(&names)?;
+    restart_all(units, &running)?;
     for name in &swapped.releases {
         failed.add(name, &releases[*name]);
     }
     swapped.failure = Some(format!("{why:#}"));
     Ok(swapped)
+}
+
+fn restart_all(units: &Units, running: &[(Scope, Vec<Shown>)]) -> Result<()> {
+    for (scope, group) in running {
+        let names: Vec<&str> = group.iter().map(|shown| shown.unit.as_str()).collect();
+        (units.restart)(scope, &names)?;
+    }
+    Ok(())
 }
 
 fn put(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
@@ -154,30 +216,50 @@ fn put(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
     .with_context(|| format!("changing {}", path.display()))
 }
 
-fn watch(units: &Units, restarted: &[Shown]) -> Result<()> {
-    let names: Vec<&str> = restarted.iter().map(|shown| shown.unit.as_str()).collect();
-    let mut first = None::<BTreeMap<String, u64>>;
+fn watch(units: &Units, restarted: &[(Scope, Vec<Shown>)]) -> Result<()> {
+    let mut first = None::<BTreeMap<(Scope, String), u64>>;
     for round in 0..=ROUNDS {
-        let now = (units.show)(&names)?;
+        let mut now = Vec::new();
+        for (scope, group) in restarted {
+            let names: Vec<&str> = group.iter().map(|shown| shown.unit.as_str()).collect();
+            let shown = (units.show)(scope, &names)?;
+            for expected in group {
+                let Some(current) = shown.iter().find(|s| s.unit == expected.unit) else {
+                    bail!("{} stopped after the update", scope.label(&expected.unit));
+                };
+                now.push((scope.clone(), current.clone()));
+            }
+        }
         let base = first.get_or_insert_with(|| {
             now.iter()
-                .map(|shown| (shown.unit.clone(), shown.restarts))
+                .map(|(scope, shown)| ((scope.clone(), shown.unit.clone()), shown.restarts))
                 .collect()
         });
-        for shown in &now {
+        for (scope, shown) in &now {
             if !shown.running() {
-                bail!("{} is {} after the update", shown.unit, shown.active);
+                bail!(
+                    "{} is {} after the update",
+                    scope.label(&shown.unit),
+                    shown.active
+                );
             }
             if base
-                .get(&shown.unit)
+                .get(&(scope.clone(), shown.unit.clone()))
                 .is_some_and(|before| shown.restarts > *before)
             {
-                bail!("{} restarted on its own after the update", shown.unit);
+                bail!(
+                    "{} restarted on its own after the update",
+                    scope.label(&shown.unit)
+                );
             }
         }
         if round == ROUNDS {
-            if let Some(shown) = now.iter().find(|shown| shown.active != "active") {
-                bail!("{} is still {} after {ROUNDS}s", shown.unit, shown.active);
+            if let Some((scope, shown)) = now.iter().find(|(_, shown)| shown.active != "active") {
+                bail!(
+                    "{} is still {} after {ROUNDS}s",
+                    scope.label(&shown.unit),
+                    shown.active
+                );
             }
             return Ok(());
         }

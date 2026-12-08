@@ -1,4 +1,7 @@
-use crate::{util::file, util::walk};
+use crate::{
+    system::user::User,
+    util::{cmd, file, walk},
+};
 use anyhow::{Context, Result, bail};
 use std::{
     collections::BTreeSet,
@@ -177,7 +180,7 @@ pub fn install_values(unit: &str, unit_dirs: &[PathBuf], key: &str) -> Result<Ve
 
 const EXEC: [&str; 3] = ["ExecStart", "ExecStartPre", "ExecStartPost"];
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub unit: String,
     pub active: String,
@@ -192,16 +195,47 @@ impl Shown {
 }
 
 pub fn show(units: &[&str]) -> Result<Vec<Shown>> {
+    show_with(&[], units)
+}
+
+pub fn show_user(user: &User, units: &[&str]) -> Result<Vec<Shown>> {
+    if units.is_empty() || !user_running(user)? {
+        return Ok(Vec::new());
+    }
+    let machine = format!("{}@", user.name);
+    show_with(&["--user", "--machine", &machine], units)
+}
+
+fn show_with(scope: &[&str], units: &[&str]) -> Result<Vec<Shown>> {
     if units.is_empty() {
         return Ok(Vec::new());
     }
     let properties = format!("--property=Id,ActiveState,NRestarts,{}", EXEC.join(","));
-    let args = [&["show", &properties, "--"][..], units].concat();
-    parse_show(&crate::util::cmd::stdout(
-        crate::util::cmd::As::Root,
+    let args = [scope, &["show", &properties, "--"][..], units].concat();
+    parse_show(&cmd::stdout(cmd::As::Root, "systemctl", &args)?)
+}
+
+fn user_running(user: &User) -> Result<bool> {
+    let unit = format!("user@{}.service", user.uid);
+    Ok(show(&[unit.as_str()])?
+        .into_iter()
+        .any(|shown| shown.active == "active"))
+}
+
+pub fn restart(units: &[&str]) -> Result<()> {
+    cmd::root("systemctl", &[&["restart", "--"][..], units].concat())
+}
+
+pub fn restart_user(user: &str, units: &[&str]) -> Result<()> {
+    let machine = format!("{user}@");
+    cmd::root(
         "systemctl",
-        &args,
-    )?)
+        &[
+            &["--user", "--machine", &machine, "restart", "--"][..],
+            units,
+        ]
+        .concat(),
+    )
 }
 
 pub fn parse_show(text: &str) -> Result<Vec<Shown>> {

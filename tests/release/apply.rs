@@ -4,15 +4,24 @@ use std::cell::RefCell;
 
 struct Machine {
     dir: tempfile::TempDir,
-    states: RefCell<Vec<(&'static str, u64)>>,
-    restarted: RefCell<Vec<String>>,
+    states: RefCell<BTreeMap<Scope, Vec<(&'static str, u64)>>>,
+    restarted: RefCell<Vec<(Scope, String)>>,
 }
 
 impl Machine {
     fn new(states: &[(&'static str, u64)]) -> Machine {
+        Machine::with_scopes([(Scope::System, states)])
+    }
+
+    fn with_scopes<const N: usize>(scopes: [(Scope, &[(&'static str, u64)]); N]) -> Machine {
         Machine {
             dir: tempfile::tempdir().unwrap(),
-            states: RefCell::new(states.to_vec()),
+            states: RefCell::new(
+                scopes
+                    .into_iter()
+                    .map(|(scope, states)| (scope, states.to_vec()))
+                    .collect(),
+            ),
             restarted: RefCell::default(),
         }
     }
@@ -21,13 +30,22 @@ impl Machine {
         self.dir.path().join("psst-relay")
     }
 
-    fn show(&self, units: &[&str]) -> Result<Vec<Shown>> {
-        let mut states = self.states.borrow_mut();
+    fn show(&self, scope: &Scope, units: &[&str]) -> Result<Vec<Shown>> {
+        let mut all = self.states.borrow_mut();
+        let Some(states) = all.get_mut(scope) else {
+            return Ok(Vec::new());
+        };
+        if states.is_empty() {
+            return Ok(Vec::new());
+        }
         let (active, restarts) = if states.len() > 1 {
             states.remove(0)
         } else {
             states[0]
         };
+        if active.is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(units
             .iter()
             .map(|unit| Shown {
@@ -35,7 +53,7 @@ impl Machine {
                 active: active.to_owned(),
                 restarts,
                 programs: match *unit {
-                    "psst-relay.service" => vec![self.path()],
+                    "psst-relay.service" | "psst.service" => vec![self.path()],
                     _ => vec![PathBuf::from("/usr/bin/sshd")],
                 },
             })
@@ -61,13 +79,13 @@ fn releases(sha256: &str) -> BTreeMap<String, Release> {
     )])
 }
 
-fn run(
+fn run_with(
     machine: &Machine,
+    services: &[(Scope, &[String])],
     failed: &mut Failed,
     changes: &[&Change],
-) -> Result<(Vec<String>, Option<String>)> {
+) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
     let releases = releases(&crate::util::hash::sha256(b"new"));
-    let services = ["psst-relay.service".to_owned(), "sshd.service".to_owned()];
     let get = |release: &Release, binary: &Binary| {
         assert_eq!(
             (release.version.as_str(), binary.asset.as_str()),
@@ -76,23 +94,33 @@ fn run(
         Ok(b"new".to_vec())
     };
     let units = Units {
-        show: &|units| machine.show(units),
-        restart: &|units| {
+        show: &|scope, units| machine.show(scope, units),
+        restart: &|scope, units| {
             machine
                 .restarted
                 .borrow_mut()
-                .extend(units.iter().map(|u| u.to_string()));
+                .extend(units.iter().map(|u| (scope.clone(), u.to_string())));
             Ok(())
         },
         pause: &|_| {},
     };
-    let swapped = swap(&releases, &services, changes, &get, &units, failed)?;
+    let swapped = swap(&releases, services, changes, &get, &units, failed)?;
     let names = swapped
         .releases
         .iter()
         .map(|name| name.to_string())
         .collect();
-    Ok((names, swapped.failure))
+    Ok((names, swapped.restarted, swapped.failure))
+}
+
+fn run(
+    machine: &Machine,
+    failed: &mut Failed,
+    changes: &[&Change],
+) -> Result<(Vec<String>, Option<String>)> {
+    let system = ["psst-relay.service".to_owned(), "sshd.service".to_owned()];
+    let (names, _, failure) = run_with(machine, &[(Scope::System, &system)], failed, changes)?;
+    Ok((names, failure))
 }
 
 #[test]
@@ -103,7 +131,10 @@ fn a_new_binary_restarts_only_the_running_units_that_run_it() {
     let swapped = run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
     assert_eq!(swapped, (vec!["psst".to_owned()], None));
     assert_eq!(fs::read(machine.path()).unwrap(), b"new");
-    assert_eq!(*machine.restarted.borrow(), ["psst-relay.service"]);
+    assert_eq!(
+        *machine.restarted.borrow(),
+        [(Scope::System, "psst-relay.service".to_owned())]
+    );
     assert!(!failed.holds(
         "psst",
         &releases(&crate::util::hash::sha256(b"new"))["psst"]
@@ -149,4 +180,86 @@ fn a_dropped_binary_restarts_nothing() {
     run(&machine, &mut Failed::default(), &changes).unwrap();
     assert!(!machine.path().exists());
     assert!(machine.restarted.borrow().is_empty());
+}
+
+#[test]
+fn a_new_binary_restarts_running_user_units_and_lists_their_user() {
+    let machine = Machine::with_scopes([
+        (Scope::System, &[("active", 0)]),
+        (Scope::User("alice".into()), &[("active", 0)]),
+        (Scope::User("bob".into()), &[("inactive", 0)]),
+    ]);
+    fs::write(machine.path(), b"old").unwrap();
+    let system = ["psst-relay.service".to_owned(), "sshd.service".to_owned()];
+    let user = ["psst.service".to_owned(), "other.service".to_owned()];
+    let services = [
+        (Scope::System, system.as_slice()),
+        (Scope::User("alice".into()), user.as_slice()),
+        (Scope::User("bob".into()), user.as_slice()),
+        (Scope::User("carol".into()), user.as_slice()),
+    ];
+    let mut failed = Failed::default();
+    let (names, restarted, failure) = run_with(
+        &machine,
+        &services,
+        &mut failed,
+        &[&Change::Write(machine.path())],
+    )
+    .unwrap();
+    assert_eq!(names, ["psst"]);
+    assert_eq!(restarted, ["psst-relay.service", "psst.service (alice)"]);
+    assert_eq!(failure, None);
+    assert_eq!(fs::read(machine.path()).unwrap(), b"new");
+    assert_eq!(
+        *machine.restarted.borrow(),
+        [
+            (Scope::System, "psst-relay.service".to_owned()),
+            (Scope::User("alice".into()), "psst.service".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_user_unit_that_fails_after_the_update_rolls_back_all_units() {
+    for states in [
+        vec![("active", 0), ("failed", 0)],
+        vec![("active", 0), ("active", 0), ("active", 1)],
+        vec![("active", 0), ("", 0)],
+    ] {
+        let machine = Machine::with_scopes([
+            (Scope::System, &[("active", 0)]),
+            (Scope::User("alice".into()), &states),
+        ]);
+        fs::write(machine.path(), b"old").unwrap();
+        let system = ["psst-relay.service".to_owned()];
+        let user = ["psst.service".to_owned()];
+        let services = [
+            (Scope::System, system.as_slice()),
+            (Scope::User("alice".into()), user.as_slice()),
+        ];
+        let mut failed = Failed::default();
+        let (names, _, failure) = run_with(
+            &machine,
+            &services,
+            &mut failed,
+            &[&Change::Write(machine.path())],
+        )
+        .unwrap();
+        assert_eq!(names, ["psst"]);
+        assert!(failure.unwrap().contains("psst.service (alice)"));
+        assert_eq!(fs::read(machine.path()).unwrap(), b"old");
+        assert_eq!(
+            *machine.restarted.borrow(),
+            [
+                (Scope::System, "psst-relay.service".to_owned()),
+                (Scope::User("alice".into()), "psst.service".to_owned()),
+                (Scope::System, "psst-relay.service".to_owned()),
+                (Scope::User("alice".into()), "psst.service".to_owned()),
+            ]
+        );
+        assert!(failed.holds(
+            "psst",
+            &releases(&crate::util::hash::sha256(b"new"))["psst"]
+        ));
+    }
 }

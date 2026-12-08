@@ -30,7 +30,7 @@ A private repo's release adds `private = true`, and apply downloads it with the 
 
 Apply downloads each asset the fleet added or changed, checks its hash, and swaps it in so a running program keeps its old binary until it restarts. When the fleet changes or drops a binary, apply replaces or deletes it only when the machine still holds the bytes apply wrote; otherwise it leaves the file alone and reports it.
 
-After replacing binaries, apply restarts every running unit of the type's `services` list whose command, drop-ins included, is one of them, and lists them. When one doesn't stay up, apply puts the old binaries back, restarts the units again, and shows the release under "Needs attention" without trying that version again until the fleet changes. A unit that starts the binary through a shell or script, a user unit, or a program outside systemd keeps the old binary until it starts again.
+After replacing binaries, apply restarts every running unit of the type's `services` list and each user's `user_services` list whose command, drop-ins included, is one of them, and lists them (with the user for user units). When one doesn't stay up, apply puts the old binaries back, restarts the units again, and shows the release under "Needs attention" without trying that version again until the fleet changes. A unit that starts the binary through a shell or script, or a program outside systemd keeps the old binary until it starts again.
 
 Apply writes each release it moved to the journal, even when run by hand, with the topic `apply/releases/<name>` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)): a release that went back as a warning, and one that runs its new version as info.
 
