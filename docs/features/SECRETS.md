@@ -1,6 +1,6 @@
 # Secrets
 
-A secret is anything that gives access when read: a private key, a password, a token. The fleet holds secrets encrypted, so the repo can sit on a git host, and each machine decrypts only the ones it needs. Part of [MOTHERSHIP](../MOTHERSHIP.md).
+A secret is anything that gives access when read: a private key, a password, a token. The fleet holds secrets encrypted with age, so the repo can sit on a git host, and each machine decrypts only the ones it needs. Part of [MOTHERSHIP](../MOTHERSHIP.md).
 
 ## Requirements
 
@@ -11,72 +11,34 @@ A secret is anything that gives access when read: a private key, a password, a t
 5. Scan finds new secrets, and they go into the fleet encrypted.
 6. Retiring a machine lists every secret it could open, so the owner can change them.
 
-## Design
+## Who opens what
 
-### Keys and lists
+Each machine has an age key for root and one for each user. Their public halves sit in the machines' files ([FLEET](FLEET.md#machines)), and mothership builds lists from them:
 
-Secrets are encrypted with age. An age key has two halves: the private half opens secrets and never leaves its machine, and the public half encrypts them and sits in the fleet. A secret encrypted for several public halves opens with any of the matching private ones.
+- **a type's root list**: root on each machine of the type, which opens the type's `/etc` and container secrets;
+- **a user's list**: that user on each machine of the type, which opens that user's secrets.
 
-Each machine creates one key for root, `/etc/mothership/key.txt`, and one for each user, `~/.config/mothership/key.txt`. Mothership builds two kinds of lists of public halves from the machines' files ([FLEET](FLEET.md#machines)):
+A machine that may sign a folder also opens its secrets, so one that signs everything can encrypt any secret again. Every secret also opens with the recovery key. Only a reader can give a new key a copy.
 
-| List               | Holds the key of                       | Opens                                         |
-| ------------------ | -------------------------------------- | --------------------------------------------- |
-| a type's root list | root, on each machine of the type      | the type's `/etc` secrets and its containers' |
-| a user's list      | that user, on each machine of the type | that user's secrets                           |
+## Two forms of secret
 
-A machine that may sign a folder also opens its secrets, with its root key: one that signs everything opens every secret, so `trust` and `secret` can encrypt them again from it. Every secret is also encrypted for the recovery key, whose public half sits in `mothership.toml`.
+- **A whole file**, such as an SSH key: a `.age` file under the type's `etc/`, or a home file with chezmoi's `encrypted_` and `private_` prefixes. Apply writes it readable by its owner only.
+- **A value inside a config file**: the value sits in a `.secrets/` folder and a `private_` template inserts it.
 
-When mothership takes in a commit, it writes each user's list to `/var/lib/mothership/recipients/<type>/<user>.txt`, where the user's chezmoi reads it to encrypt.
+A secret several homes or types need sits once in `shared/.secrets/`, encrypted for every list that links it. A new link opens nothing by itself: the next command that encrypts the secret again asks before adding the new list. `mothership secret` with several services writes such a secret and its links in one commit, and asks before replacing a value.
 
-age encrypts a secret's content once, with a random file key, and stores one copy of that file key locked for each reader. A reader opens their own copy with their private half, then the content. So the list decides who gets a copy:
+## Credentials for private sources
 
-```mermaid
-flowchart LR
-    list["the type's root list<br/>root on machine A<br/>root on machine B"] --> secret
-    rec["recovery key"] --> secret
-    subgraph secret["etc/…/wifi.age"]
-        direction TB
-        data["Wi-Fi password,<br/>encrypted with the file key"]
-        k1["file key, locked for root on A"]
-        k2["file key, locked for root on B"]
-        k3["file key, locked for the recovery key"]
-    end
-```
+A release or image marked `private = true` needs a login to its host. The fleet holds one credential per host in `credentials/<host>.age`, encrypted for the root list of every type with a private source on that host, the probe's machine and the recovery key. For github.com a fine-grained token that reads the private repos' contents is enough; ghcr.io needs a classic token with `read:packages`. `mothership credential <host>` reads the token and encrypts it. Run without a new value, it encrypts the current one for types that lack it, after asking. Apply reports a credential its type lacks, and scan reports a probe credential that differs from the fleet's.
 
-Giving a new reader a copy means opening the file key first, so only a reader can add another.
+## Apply and scan
 
-### Two forms of secret
+Root decrypts `/etc` and container secrets with its key, and each user's chezmoi decrypts that user's home. A secret the machine can't open yet is skipped and listed. Scan compares decrypted contents.
 
-- **A whole file**, such as an SSH key or a network connection. It sits encrypted where the file belongs: as a `.age` file under the type's `etc/`, or in a home with chezmoi's `encrypted_` prefix. Apply writes it decrypted, readable by its owner only.: the fleet doesn't load a home's `encrypted_` file whose name lacks `private_`.
-- **A value inside a config file**, such as an API key in an app's settings. The value sits in a `.secrets/` folder, put there by review, or by `mothership secret` for a service, and the config file is a template that inserts it when apply writes the file. The template's name needs `private_` too, or the fleet doesn't load.
+## Finding new secrets
 
-A secret several homes or types need sits once in `shared/.secrets/`, and each place that needs it links to it. It's encrypted for every list that links it. A whole file several homes gain at once can go into `shared/` encrypted at review, for all of them. A new link opens nothing by itself: the next command that encrypts the secret again asks before adding the new list. `mothership secret` given several services writes such a secret and its links in one go, and asks before replacing a value already there.
+Scan treats a new file as a secret when other users can't read it, or when it holds what looks like a private key, an age key or a common API token. Review then offers it encrypted, and only encrypted when its content looks secret; if the fleet held it in clear before, review reminds the owner to change it, since git history keeps the old version. Adding a file encrypted makes it readable by its owner only; adding it in clear settles it. Review can also mark any file **secret**.
 
-### Credentials for private sources
+## Machines joining and leaving
 
-A private release or image needs a login to the host that serves it. The fleet holds one credential per host, in `credentials/<host>.age`, such as `credentials/github.com.age` for private repos' releases and `credentials/ghcr.io.age` for private images. A release or image marks itself `private = true`. Each credential is encrypted for the root list of every type that uses a private source on its host, for the root key of the probe's machine, and for the recovery key. A type with only public sources on a host doesn't open its credential.
-
-For github.com, a fine-grained token that only reads the contents of the private repos is enough; ghcr.io takes a classic token with only `read:packages`. `mothership credential <host>` reads the token and encrypts it for those keys.
-
-A push that marks a source private in another type opens nothing by itself. Apply on a machine of that type reports the credential it lacks, and `mothership credential <host>` run again without a new value encrypts the current one for the new type, after asking. Any machine that opens the credential can run it.
-
-Apply uses the credential for private sources only. When the probe is installed, root writes the credentials it opens into the probe's keys, and scan reports them when they differ from the fleet's, so the probe follows the same private sources as apply.
-
-### Apply and scan
-
-Root decrypts `/etc` and container secrets with its own key, and each user's chezmoi decrypts that user's home with the user's key. A secret the machine can't open yet is skipped and listed. Scan compares the decrypted version, so a changed secret shows up like any other difference.
-
-### Finding new secrets
-
-Scan guesses a new file is a secret when other users can't read it, or when it sits in a folder they can't enter. Review then offers to add it encrypted first, and in clear second. A new folder of `/etc` with both kinds of files shows as two items, its secrets and the rest, each with its own answer; ignoring one writes an ignore line per file, so the other still shows. A home folder stays one item, secret when one of its files is. Adding a file encrypted also makes it readable by its owner only on the machine, once the owner confirms the commit. Adding a file in clear settles it: scan doesn't guess again from its permissions.
-
-Permissions miss a token an app writes into a file anyone can read, or into one the fleet already tracks in clear. So scan also reads each file it shows for what a secret looks like: a private key, an age key, or a common API token such as GitHub's. Review then offers that file only encrypted, and when the fleet held it in clear, reminds the owner to change the secret, since git history keeps the old version. Review can also mark any other file **secret**.
-
-### Machines joining and leaving
-
-Giving a new key a copy of a secret means decrypting it first, so `trust` runs on a machine whose keys are already in the lists it touches. A machine that signs everything has its root key in every list. Without such a machine, a new machine installs with the recovery key, which opens everything ([TRUST](TRUST.md#the-recovery-key)).
-
-- **A new machine** shows its public halves, and `trust` adds them to the lists and encrypts the lists' secrets again ([TRUST](TRUST.md)). Until then, its apply skips the secrets.
-- **A retired machine** loses its keys from every list, and `retire` lists every secret the machine could open. `retire` doesn't encrypt them again: git history keeps the versions the machine's key opens, and the machine may keep copies, so only a new value protects a secret. The owner changes each one, and mothership encrypts the new value for the lists as they are, without the retired key. Since `retire` decrypts nothing, any machine that signs for the fleet can run it, even after losing the only machine in every list.
-
-Logins inside apps stay out of the fleet: the owner logs in again after a rebuild.
+`trust` runs on a machine whose keys are already in the lists it touches, or install uses the recovery key ([TRUST](TRUST.md#the-recovery-key)). Until a new machine is trusted, its apply skips secrets. `retire` removes the machine's keys from every list and lists every secret it could open. It doesn't encrypt them again, since git history and the machine's own copies keep the old values: the owner changes each one. Logins inside apps stay out of the fleet.

@@ -9,9 +9,7 @@ A type can run binaries that a GitHub repo publishes in its releases, the way ma
 3. Apply never overwrites or deletes a binary edited on the machine: scan reports it instead.
 4. A running program switches to the new binary when apply replaces it, and a release that fails to start goes back to the binaries that ran before.
 
-## Design
-
-### In the fleet
+## In the fleet
 
 The type's `system.toml`, or a layer it includes, names each repo once, with the release it runs and the binaries it takes from it:
 
@@ -28,15 +26,15 @@ A private repo's release adds `private = true`, and apply downloads it with the 
 
 `version` names the release of tag `v<version>`. Each binary goes to `/usr/local/bin/<name>`, owned by root and executable by everyone, from the release asset `asset`. `sha256` is the hash of that asset, as GitHub lists it for the release. The name `mothership` is refused, since mothership updates itself ([TRUST](TRUST.md#motherships-own-updates)). One block holds every binary of a repo, so they all move to a new version together.
 
-### Apply
+## Apply
 
-Apply downloads each asset the fleet added or changed: a public release's from its download address, a private one's through GitHub's API with the credential. It checks the asset's hash, and writes it through a temporary file it then renames, so a running program keeps its old binary until the switch. It records each binary's hash in `/var/lib/mothership/applied.json`. When the fleet changes or drops a binary, apply replaces or deletes it only when the machine still holds the bytes apply wrote. Otherwise it leaves the file alone and reports it.
+Apply downloads each asset the fleet added or changed, checks its hash, and swaps it in so a running program keeps its old binary until it restarts. When the fleet changes or drops a binary, apply replaces or deletes it only when the machine still holds the bytes apply wrote; otherwise it leaves the file alone and reports it.
 
-After replacing binaries, apply restarts every running unit of the type's `services` list whose command is one of them: systemd gives each unit's command, drop-ins included. Apply keeps the old binaries until the restarted units stay up for 30 seconds. When one fails, apply puts the old binaries back, restarts the units again, and shows the release under "Needs attention" without trying that version again until the fleet changes. Apply lists the units it restarted. A unit that starts the binary through a shell or a script, a user unit, or a program outside systemd keeps the old binary until it starts again.
+After replacing binaries, apply restarts every running unit of the type's `services` list whose command, drop-ins included, is one of them, and lists them. When one doesn't stay up, apply puts the old binaries back, restarts the units again, and shows the release under "Needs attention" without trying that version again until the fleet changes. A unit that starts the binary through a shell or script, a user unit, or a program outside systemd keeps the old binary until it starts again.
 
 Apply writes each release it moved to the journal, even when run by hand, with the topic `apply/releases/<name>` in the `MOTHERSHIP_TOPIC` field ([PROBE](PROBE.md)): a release that went back as a warning, and one that runs its new version as info.
 
-### Scan
+## Scan
 
 - A binary the machine lacks, or one the fleet moved to another version, shows under "Coming from the fleet".
 - A binary whose bytes differ from those apply wrote, or that was deleted, shows under "Changed on this machine". Review can revert it, by downloading the fleet's version again, or ignore it, but not add it, since the fleet can't rebuild a binary made by hand.

@@ -4,12 +4,11 @@ mothership sets up machines from a git repo (the fleet) and reports how each mac
 
 ## Docs
 
-Read the doc for the area you touch before changing it, and update it in the same change.
+Read the doc for the area you touch before changing it. `docs/` is the contract: requirements, concepts and what a user sees. Update it only when one of those changes, never for a bug fix, a refactor or internal mechanics, and keep source paths, timeouts and retries out of it.
 
-- [docs/MOTHERSHIP.md](docs/MOTHERSHIP.md): requirements, concepts, every command.
+- [docs/MOTHERSHIP.md](docs/MOTHERSHIP.md): requirements and concepts.
 - [docs/features/](docs/features/): one design doc per area (FLEET, INSTALL, SYNC, TRUST, SECRETS, SERVICES, RELEASES, PROBE). `src/` has a module for most of them.
 - [docs/fleet.md](docs/fleet.md): the fleet's layout and its TOML files, as a user writes them.
-- [docs/internals.md](docs/internals.md): surprising behaviour of pacman, dpkg, chezmoi, git, Docker and systemd that the code relies on. Check it before you "simplify" a workaround, and add to it when you find a new one.
 
 The docs describe what is built. A planned feature doesn't go in them.
 
@@ -19,7 +18,7 @@ The threat is something that can push to the fleet or act as an unprivileged use
 
 ## No comments
 
-`lint/comments.py` fails CI on any comment in Rust, Python, shell, TOML, YAML or Dockerfiles. Write code that reads without them, and put the why in the docs (design in `docs/features/`, tool quirks in `docs/internals.md`). `lint/comments.py --fix` strips them.
+`lint/comments.py` fails CI on any comment in Rust, Python, shell, TOML, YAML or Dockerfiles. Write code that reads without them, and put the why in `docs/features/` (or a named regression test for tool quirks). `lint/comments.py --fix` strips them.
 
 ## Tests
 

@@ -59,21 +59,7 @@ flowchart LR
 
 ## Commands
 
-All of them run with `sudo`, except `version`.
-
-| Command | What it does |
-|---|---|
-| `install [options]` | Sets up this machine from the fleet. Each option answers one of its questions: `mothership install --help` lists them. |
-| `apply` | Moves to the mothership release the fleet names, then brings the fleet's changes since the last apply, after showing the plan. It never undoes a change made on the machine. |
-| `scan [--json]` | Lists how the machine differs from its type: what changed on the machine, what's coming from the fleet, and what needs attention. `--json` prints it for another tool, with a digest of that state. |
-| `review [--answers <file>]` | Goes through the machine's changes one by one: **add** it to the fleet, **revert** it, **ignore** it, or **pass** on it until the next review. On a new folder of `/etc` or a deleted folder, **open** asks about each of its files instead. When several homes gained the same new file, **shared** puts it once in `shared/` for all of them. Nothing changes until its last question: it then commits and pushes the answers, signed, and reverts. `--answers` takes them from a JSON file instead, as `{"digest": …, "answers": {"<item's position>": "add"}}`, and refuses them all when the digest no longer matches. |
-| `commit <message>` | Signs and pushes your own edits in the fleet's folder. It lists the files they change, so you read the edits in a git app first. |
-| `trust <host> <type> [--option <option>]... <name>=<key>...` | Writes a machine's file in `machines/` with its keys, encrypts again the secrets those keys open, adds the keys to GitHub, and prints the code to type on that machine. |
-| `retire <host>` | Deletes a machine's file, removes its keys from GitHub, and lists the secrets you should change. |
-| `secret <service>... <name>` | Reads a value and encrypts it into the service's secrets, for the type's root keys and the recovery key. `<service>` may be `<type>/<service>`. With several services, it writes the value once to `shared/.secrets/<name>.age` and links each service's secret to it, in one commit. |
-| `credential <host>` | Reads a token for a host, such as `github.com`, and encrypts it for the types whose private sources it serves, the probe's machine and the recovery key. Without a new value, it encrypts the current one for types that lack it ([SECRETS](features/SECRETS.md#credentials-for-private-sources)). |
-| `recovery` | Asks for the fleet's recovery key, replaces it and encrypts every secret again. |
-| `version` | Prints mothership's version. |
+`sudo mothership` lists the commands, and `mothership install --help` lists install's options. Every command but `version` runs with sudo. The commands that change the fleet show their commit, sign it and push it ([TRUST](features/TRUST.md#signing-commits)).
 
 ## Choices
 
