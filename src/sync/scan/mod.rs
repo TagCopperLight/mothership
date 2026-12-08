@@ -127,6 +127,7 @@ pub fn checks(fleet: &Fleet, db: &Db, record: &Record, which: Checks) -> Result<
         }
     }
     etc::collapse_deleted(fleet, &mut items)?;
+    settings::collapse_dconf(fleet, &mut items);
     Ok(items)
 }
 
@@ -147,6 +148,7 @@ fn member(fleet: &Fleet, ships: &Ships, i: usize, which: Checks) -> Result<Vec<I
                 s.spawn(|| services::scan_user(member, ships)),
             ),
             (Kind::Tool, s.spawn(|| tools::scan(member))),
+            (Kind::Dconf, s.spawn(|| settings::scan_dconf(member))),
             (Kind::File, s.spawn(|| tracked(fleet, member, which))),
         ];
         for (kind, part) in parts {
@@ -184,7 +186,7 @@ fn tracked(fleet: &Fleet, member: &Member, which: Checks) -> Result<Vec<Item>> {
         let managed = &chezmoi.managed;
         thread::scope(|s| {
             let home = s.spawn(|| home::scan(member, managed));
-            items.extend(settings::scan(member, managed)?);
+            items.extend(settings::scan_prefs(member, managed)?);
             items.extend(join(home)?);
             Ok::<_, anyhow::Error>(())
         })?;

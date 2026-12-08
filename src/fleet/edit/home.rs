@@ -5,6 +5,7 @@ use crate::{
         homes::{self, Reader},
     },
     home::chezmoi::{self, ENCRYPTED, TEMPLATE},
+    home::dconf,
     home::pref,
     home::snapshot::Snapshot,
     home::template,
@@ -188,6 +189,26 @@ pub fn pref(
     };
     set_pref(&file, key, value)?;
     Ok(Applied::Added)
+}
+
+pub fn set_dconf(member: &Member, entries: &dconf::Entries) -> Result<()> {
+    let path = member.dconf_path();
+    let text = file::read_if_any(&path)?.unwrap_or_default();
+    let updated = dconf::set(&text, entries);
+    file::write(&path, updated.as_bytes(), FILE_MODE)
+}
+
+pub fn remove_dconf(member: &Member, keys: &[String]) -> Result<()> {
+    let path = member.dconf_path();
+    let text = file::read_if_any(&path)?.unwrap_or_default();
+    let updated = dconf::remove(&text, keys);
+    if updated.is_empty() {
+        if path.exists() {
+            fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        }
+        return Ok(());
+    }
+    file::write(&path, updated.as_bytes(), FILE_MODE)
 }
 
 fn confirm_files(shown: &Path, prompt: &mut Prompt) -> Result<bool> {

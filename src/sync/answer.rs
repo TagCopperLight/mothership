@@ -109,7 +109,11 @@ impl<'a> Offer<'a> {
             && folder.files.len() > 1
         {
             let count = folder.files.len();
-            choices.push((Answer::Open, format!("ask about each of its {count} files")));
+            let noun = folder.noun;
+            choices.push((
+                Answer::Open,
+                format!("ask about each of its {count} {noun}s"),
+            ));
         }
         choices
     }

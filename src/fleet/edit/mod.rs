@@ -9,6 +9,7 @@ pub use home::OwnerOnly;
 
 use crate::{
     fleet::{self, Fleet, Manager, Member, Tool, homes},
+    home::dconf,
     package::Distro,
     secrets::Storage,
     services,
@@ -117,6 +118,8 @@ pub enum Add {
         key: String,
         value: String,
     },
+    SetDconf(dconf::Entries),
+    RemoveDconf(Vec<String>),
     ListUser(String),
     WriteWorkflow,
 }
@@ -182,6 +185,11 @@ impl Add {
                 format!("remove it from {}", etc_place(layer.as_deref()))
             }
             Add::Pref { .. } => "write this machine's value into user.js".into(),
+            Add::SetDconf(entries) if entries.len() == 1 => {
+                "write this machine's value into dconf.ini".into()
+            }
+            Add::SetDconf(_) => "write these settings into dconf.ini".into(),
+            Add::RemoveDconf(_) => "remove it from dconf.ini".into(),
             Add::ListUser(_) => "list the user in the type, with an empty home".into(),
             Add::WriteWorkflow => "write mothership's version into the fleet".into(),
         }
@@ -258,6 +266,8 @@ impl Add {
                 key,
                 value,
             } => return home::pref(fleet, member()?, user_js, key, value, prompt),
+            Add::SetDconf(entries) => home::set_dconf(member()?, entries)?,
+            Add::RemoveDconf(keys) => home::remove_dconf(member()?, keys)?,
             Add::ListUser(name) => {
                 let question = format!(
                     "  mothership then manages {name}'s account, services and files here. Go on"

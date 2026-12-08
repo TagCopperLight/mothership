@@ -1,7 +1,6 @@
 use crate::{
     fleet::{Applying, Fleet, Manager, Member, Mode, Tool},
-    home::chezmoi,
-    home::tools,
+    home::{chezmoi, dconf, tools},
     package::{Archive, Distro},
     release::{self, apply::Change as Binary},
     services,
@@ -65,13 +64,33 @@ pub enum User {
     Leave(String),
     Linger(bool),
     Unit(Unit),
-    InstallTool { manager: Manager, tool: Tool },
-    ReinstallTool { manager: Manager, tool: Tool },
-    UninstallTool { manager: Manager, name: String },
+    InstallTool {
+        manager: Manager,
+        tool: Tool,
+    },
+    ReinstallTool {
+        manager: Manager,
+        tool: Tool,
+    },
+    UninstallTool {
+        manager: Manager,
+        name: String,
+    },
     RunInstaller(String),
     InitChezmoi,
-    ApplyFile { path: PathBuf, edited: bool },
-    ResetDconf(String),
+    ApplyFile {
+        path: PathBuf,
+        edited: bool,
+    },
+    WriteDconf {
+        key: String,
+        value: String,
+        actual: Option<String>,
+    },
+    ResetDconf {
+        key: String,
+        actual: String,
+    },
 }
 
 impl From<Machine> for Revert {
@@ -119,7 +138,8 @@ impl Revert {
             }
             Revert::Machine(Machine::Applying(Applying::Manual)) => "stop and remove it".into(),
             Revert::User(User::InitChezmoi) => "write its config".into(),
-            Revert::User(User::ResetDconf(_)) => "reset it to its defaults".into(),
+            Revert::User(User::WriteDconf { .. }) => "write the fleet's value".into(),
+            Revert::User(User::ResetDconf { .. }) => "reset it to its defaults".into(),
             Revert::User(User::Linger(true)) => "turn it on".into(),
             Revert::User(User::Linger(false)) => "turn it off".into(),
             Revert::User(User::Shell(shell)) => format!("make {shell} the login shell"),
@@ -160,7 +180,7 @@ impl Revert {
             self,
             Revert::Machine(Machine::Etc(Etc::Write(_)))
                 | Revert::Machine(Machine::Binary(Binary::Write(_)))
-                | Revert::User(User::ApplyFile { .. })
+                | Revert::User(User::ApplyFile { .. } | User::WriteDconf { .. })
         )
     }
 }
@@ -235,12 +255,18 @@ impl User {
                 What::Counted("file"),
                 Some(path.display().to_string()),
             ),
-            User::ResetDconf(section) => ("reset dconf", named(section), None),
+            User::WriteDconf { key, .. } => ("set", What::Counted("dconf key"), Some(key.clone())),
+            User::ResetDconf { key, .. } => {
+                ("reset", What::Counted("dconf key"), Some(key.clone()))
+            }
         }
     }
 
     pub fn needs_service_manager(&self) -> bool {
-        matches!(self, User::Linger(_) | User::Unit(_) | User::ResetDconf(_))
+        matches!(
+            self,
+            User::Linger(_) | User::Unit(_) | User::WriteDconf { .. } | User::ResetDconf { .. }
+        )
     }
 }
 
@@ -376,7 +402,8 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
     let name = &user.name;
     let (mut account, mut linger, mut installers, mut tools) =
         (Vec::new(), None, Vec::new(), Vec::new());
-    let (mut files, mut units, mut dconf, mut init) = (Vec::new(), Vec::new(), Vec::new(), false);
+    let (mut files, mut units, mut init) = (Vec::new(), Vec::new(), false);
+    let (mut dconf_write, mut dconf_reset) = (dconf::Entries::new(), Vec::new());
     for change in changes.iter().copied() {
         match change {
             User::InitChezmoi => init = true,
@@ -390,7 +417,10 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
                 tools.push(change)
             }
             User::ApplyFile { path, .. } => files.push(path.as_os_str()),
-            User::ResetDconf(section) => dconf.push(format!("{section}/")),
+            User::WriteDconf { key, value, .. } => {
+                dconf_write.insert(key.clone(), value.clone());
+            }
+            User::ResetDconf { key, .. } => dconf_reset.push(key.as_str()),
         }
     }
     if init {
@@ -428,14 +458,23 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
         let args = [&[OsStr::new("apply"), OsStr::new("--force")], &files[..]].concat();
         cmd::run(As::User(user), "chezmoi", &args)?;
     }
-    if !units.is_empty() || !dconf.is_empty() {
+    if !units.is_empty() || !dconf_write.is_empty() || !dconf_reset.is_empty() {
         cmd::root(
             "systemctl",
             &["start", &format!("user@{}.service", user.uid)],
         )?;
     }
-    for section in dconf {
-        cmd::run(As::User(user), "dconf", &["reset", "-f", &section])?;
+    if !dconf_write.is_empty() {
+        let data = dconf::format(&dconf_write);
+        cmd::output_with_input(
+            As::User(user).command("dconf", &["load", "/"]),
+            "dconf",
+            &["load", "/"],
+            data.as_bytes(),
+        )?;
+    }
+    for key in dconf_reset {
+        cmd::run(As::User(user), "dconf", &["reset", key])?;
     }
     if !units.is_empty() {
         let machine = format!("{name}@");

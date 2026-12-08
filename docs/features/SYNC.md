@@ -33,7 +33,7 @@ Review walks through each difference and asks who is right:
 - **ignore**: the type's ignore list gets it.
 - **pass**: the next review asks again.
 - **shared** and **shared-secret**: several homes gained the same file, so the fleet keeps it once in `shared/` and each home links it ([FLEET](FLEET.md)).
-- **open**: on a new `/etc` folder or a deleted folder, asks about each file instead.
+- **open**: on a new `/etc` folder, a deleted folder, or a dconf section, asks about each item instead.
 
 Review offers **add** only when the fleet can rebuild the item: a tool must come from a registry, a git branch or an installer command the user lists. A package no repository has goes by hand in the type's `built_packages`, which apply never installs. An edit to a chezmoi template's plain text goes back into the template; an edit to its `{{ }}` parts is left to the owner.
 

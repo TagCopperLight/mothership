@@ -2,7 +2,7 @@ use crate::{
     fleet::edit::Add,
     sync::kind::Kind,
     sync::preview::{Preview, Seen},
-    sync::revert::Revert,
+    sync::revert::{Revert, User as UserRevert},
     util::style::Paint,
 };
 use serde::Serialize;
@@ -68,6 +68,7 @@ pub enum Guess {
 pub struct Folder {
     pub files: Vec<Item>,
     pub whole: bool,
+    pub noun: &'static str,
 }
 
 pub struct Item {
@@ -169,7 +170,20 @@ impl Item {
     }
 
     pub fn holding(mut self, files: Vec<Item>, whole: bool) -> Self {
-        self.folder = Some(Folder { files, whole });
+        self.folder = Some(Folder {
+            files,
+            whole,
+            noun: "file",
+        });
+        self
+    }
+
+    pub fn holding_keys(mut self, files: Vec<Item>, whole: bool) -> Self {
+        self.folder = Some(Folder {
+            files,
+            whole,
+            noun: "key",
+        });
         self
     }
 
@@ -194,6 +208,13 @@ impl Item {
 
     pub fn verb(&self) -> String {
         match (&self.revert, self.section) {
+            (Some(Revert::User(UserRevert::WriteDconf { .. })), Section::Fleet) => {
+                match self.change {
+                    Change::Removed => "set",
+                    _ => "update",
+                }
+                .into()
+            }
             (Some(revert), Section::Fleet) if revert.writes_fleet_version() => match self.change {
                 Change::Added => "delete",
                 Change::Removed => "create",

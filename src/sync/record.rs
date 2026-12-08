@@ -1,5 +1,6 @@
 use crate::{
     fleet::{Fleet, Tools},
+    home::dconf,
     package::Db,
     release::apply::Change as Binary,
     sync::revert::{Etc, Machine, Revert, Unit, User},
@@ -36,6 +37,7 @@ struct UserRecord {
     user_services: BTreeSet<String>,
     tools: Tools,
     installers: BTreeSet<String>,
+    dconf: dconf::Entries,
 }
 
 impl Record {
@@ -68,7 +70,8 @@ impl Record {
             User::Leave(group) => mine.groups.contains(group),
             User::Shell(shell) => mine.shell.as_ref() != Some(shell),
             User::ApplyFile { edited, .. } => !edited,
-            User::ResetDconf(_) => false,
+            User::WriteDconf { key, actual, .. } => mine.dconf.get(key) == actual.as_ref(),
+            User::ResetDconf { key, actual } => mine.dconf.get(key) == Some(actual),
         })
     }
 
@@ -107,7 +110,27 @@ impl Record {
         })
     }
 
-    pub fn reverted(&mut self, revert: &Revert) -> Result<()> {
+    pub fn reverted(&mut self, user: Option<&str>, revert: &Revert) -> Result<()> {
+        if let Revert::User(change) = revert {
+            if let Some(user) = user {
+                match change {
+                    User::WriteDconf { key, value, .. } => {
+                        self.users
+                            .entry(user.to_owned())
+                            .or_default()
+                            .dconf
+                            .insert(key.clone(), value.clone());
+                    }
+                    User::ResetDconf { key, .. } => {
+                        if let Some(mine) = self.users.get_mut(user) {
+                            mine.dconf.remove(key);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
         if let Revert::Machine(Machine::Binary(change)) = revert {
             match change {
                 Binary::Write(path) => {
@@ -173,38 +196,61 @@ impl Record {
             let old = before.users.get(&profile.name)?;
             Some((profile.name.clone(), old.clone()))
         });
-        let users = fleet
-            .members
-            .iter()
-            .enumerate()
-            .map(|(i, member)| {
-                let config = &member.config;
-                let mut record = UserRecord {
-                    groups: config.groups.iter().cloned().collect(),
-                    shell: config.shell.clone(),
-                    linger: config.linger,
-                    user_services: config.user_services.iter().cloned().collect(),
-                    tools: config.tools.clone(),
-                    installers: config.installers.iter().map(|i| i.name.clone()).collect(),
+        let mut users = BTreeMap::new();
+        for (i, member) in fleet.members.iter().enumerate() {
+            let config = &member.config;
+            let old = before.users.get(&member.name).unwrap_or(&empty);
+            let actual_dconf = if member.dconf.is_empty() {
+                dconf::Entries::new()
+            } else {
+                dconf::dump(member.user())?
+            };
+            let mut dconf = dconf::Entries::new();
+            for (key, wanted_val) in &member.dconf {
+                let entry = if actual_dconf.get(key) == Some(wanted_val) {
+                    Some(wanted_val.clone())
+                } else {
+                    old.dconf.get(key).cloned()
                 };
-                let old = before.users.get(&member.name).unwrap_or(&empty);
-                for (_, change) in skipped.iter().filter(|(owner, _)| *owner == i) {
-                    match change {
-                        User::Linger(_) => record.linger = old.linger,
-                        User::Unit(Unit::Enable(unit) | Unit::Disable(unit)) => {
-                            if old.user_services.contains(unit) {
-                                record.user_services.insert(unit.clone());
-                            } else {
-                                record.user_services.remove(unit);
+                if let Some(entry) = entry {
+                    dconf.insert(key.clone(), entry);
+                }
+            }
+            let mut record = UserRecord {
+                groups: config.groups.iter().cloned().collect(),
+                shell: config.shell.clone(),
+                linger: config.linger,
+                user_services: config.user_services.iter().cloned().collect(),
+                tools: config.tools.clone(),
+                installers: config.installers.iter().map(|i| i.name.clone()).collect(),
+                dconf,
+            };
+            for (_, change) in skipped.iter().filter(|(owner, _)| *owner == i) {
+                match change {
+                    User::Linger(_) => record.linger = old.linger,
+                    User::Unit(Unit::Enable(unit) | Unit::Disable(unit)) => {
+                        if old.user_services.contains(unit) {
+                            record.user_services.insert(unit.clone());
+                        } else {
+                            record.user_services.remove(unit);
+                        }
+                    }
+                    User::WriteDconf { key, .. } | User::ResetDconf { key, .. } => {
+                        match old.dconf.get(key) {
+                            Some(value) => {
+                                record.dconf.insert(key.clone(), value.clone());
+                            }
+                            None => {
+                                record.dconf.remove(key);
                             }
                         }
-                        _ => unreachable!("only service changes are skipped"),
                     }
+                    _ => unreachable!("only service changes are skipped"),
                 }
-                (member.name.clone(), record)
-            })
-            .chain(missing)
-            .collect();
+            }
+            users.insert(member.name.clone(), record);
+        }
+        users.extend(missing);
         Ok(Record {
             packages: fleet.packages(),
             services: fleet.system.services.iter().cloned().collect(),

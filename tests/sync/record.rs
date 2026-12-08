@@ -403,7 +403,9 @@ fn a_revert_in_review_leaves_the_file_as_apply_wrote_it() {
         r.etc.insert(path.clone(), md5("older"));
     });
     assert!(!changed(&edited, Etc::Write(path.clone())));
-    edited.reverted(&Etc::Write(path.clone()).into()).unwrap();
+    edited
+        .reverted(None, &Etc::Write(path.clone()).into())
+        .unwrap();
     assert_eq!(edited.etc.get(&path), Some(&md5("fleet")));
     assert!(changed(&edited, Etc::Write(path)));
 }
@@ -422,11 +424,12 @@ fn a_file_review_deleted_or_restored_leaves_the_record() {
         }
     });
     before
-        .reverted(&Etc::Delete(machine.path("unit.d")).into())
+        .reverted(None, &Etc::Delete(machine.path("unit.d")).into())
         .unwrap();
     assert_eq!(before.etc.keys().collect::<Vec<_>>(), [&c]);
     before
         .reverted(
+            None,
             &Etc::Restore {
                 path: c,
                 archive: no_archive(),
@@ -482,4 +485,49 @@ fn installs_a_missing_tool_again_when_the_fleet_changed_its_source() {
     };
     assert!(!changed(&before, install(&before.users["me"].tools)));
     assert!(changed(&before, install(&moved)));
+}
+
+#[test]
+fn dconf_applies_fleet_changes_and_leaves_local_edits_alone() {
+    let key = "/org/gnome/desktop/interface/color-scheme";
+    let write = |value: &str, actual: Option<&str>| User::WriteDconf {
+        key: key.into(),
+        value: value.into(),
+        actual: actual.map(str::to_owned),
+    };
+    let reset = |actual: &str| User::ResetDconf {
+        key: key.into(),
+        actual: actual.into(),
+    };
+
+    let empty = Record::default();
+    assert!(changed(&empty, write("'prefer-dark'", None)));
+    assert!(!changed(&empty, write("'prefer-dark'", Some("'default'"))));
+
+    let applied = record(|r| {
+        me(r).dconf.insert(key.into(), "'default'".into());
+    });
+    assert!(changed(&applied, write("'prefer-dark'", Some("'default'"))));
+    assert!(!changed(
+        &applied,
+        write("'prefer-dark'", Some("'prefer-light'"))
+    ));
+    assert!(!changed(&applied, write("'prefer-dark'", None)));
+
+    assert!(changed(&applied, reset("'default'")));
+    assert!(!changed(&applied, reset("'prefer-dark'")));
+    assert!(!changed(&empty, reset("'default'")));
+
+    let mut updated = Record::default();
+    updated
+        .reverted(Some("me"), &write("'prefer-dark'", None).into())
+        .unwrap();
+    assert_eq!(
+        updated.users["me"].dconf.get(key).map(String::as_str),
+        Some("'prefer-dark'")
+    );
+    updated
+        .reverted(Some("me"), &reset("'prefer-dark'").into())
+        .unwrap();
+    assert!(!updated.users["me"].dconf.contains_key(key));
 }

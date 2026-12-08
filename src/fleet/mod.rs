@@ -1,5 +1,5 @@
 use crate::{
-    home::chezmoi,
+    home::{chezmoi, dconf},
     package::{self},
     secrets::{self, Keys, Recipient, Storage},
     services,
@@ -105,6 +105,7 @@ pub struct Profile {
     pub config: UserConfig,
     pub logins: Option<Vec<String>>,
     pub ignore: Ignore,
+    pub dconf: dconf::Entries,
 }
 
 pub struct Member {
@@ -645,6 +646,10 @@ impl Profile {
     pub fn home(&self) -> PathBuf {
         self.dir.join(homes::HOME)
     }
+
+    pub fn dconf_path(&self) -> PathBuf {
+        self.dir.join(dconf::FILE)
+    }
 }
 
 fn profiles(fleet_dir: &Path, machines: &Machines, type_dir: &Path) -> Result<Vec<Profile>> {
@@ -653,10 +658,18 @@ fn profiles(fleet_dir: &Path, machines: &Machines, type_dir: &Path) -> Result<Ve
         let dir = type_dir.join(USERS).join(&name);
         let path = dir.join(USER_TOML);
         let config: UserConfig = read_toml(&path)?;
+        let dconf_path = dir.join(dconf::FILE);
+        let dconf = match file::read_if_any(&dconf_path)? {
+            Some(text) => {
+                dconf::parse(&text).with_context(|| format!("parsing {}", dconf_path.display()))?
+            }
+            None => dconf::Entries::new(),
+        };
         profiles.push(Profile {
             logins: logins::resolve(fleet_dir, machines, &path, &config.ssh_from)?,
             config,
             ignore: Ignore::load(&dir.join(IGNORE), Level::User)?,
+            dconf,
             name,
             dir,
         });

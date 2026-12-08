@@ -30,3 +30,40 @@ fn encrypting_keeps_a_group_readable_file_private_and_follows_no_link() {
     assert_eq!(mode(&file), 0o600);
     assert_eq!(mode(&outside), 0o644);
 }
+
+#[test]
+fn writes_and_removes_dconf_ini() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let type_dir = dir.path().join("types/workstation");
+    let user_dir = type_dir.join("users/me");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(type_dir.join(crate::fleet::SYSTEM_TOML), "").unwrap();
+    fs::write(user_dir.join(crate::fleet::USER_TOML), "").unwrap();
+    crate::support::name_recovery(dir.path());
+    let repo = crate::fleet::Repo::new(
+        dir.path().to_path_buf(),
+        "workstation",
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    let fleet = Fleet::of(repo, &crate::system::user::by_uid(0).unwrap());
+    let member = &fleet.members[0];
+
+    let entries = dconf::Entries::from([(
+        "/org/gnome/desktop/interface/color-scheme".into(),
+        "'prefer-dark'".into(),
+    )]);
+    set_dconf(member, &entries).unwrap();
+    assert_eq!(
+        fs::read_to_string(member.dconf_path()).unwrap(),
+        "[org/gnome/desktop/interface]\ncolor-scheme='prefer-dark'\n"
+    );
+
+    remove_dconf(
+        member,
+        &["/org/gnome/desktop/interface/color-scheme".into()],
+    )
+    .unwrap();
+    assert!(!member.dconf_path().exists());
+}

@@ -59,10 +59,7 @@ pub enum Preview {
         now: Option<PathBuf>,
     },
     Locked,
-    Dconf {
-        section: String,
-        user: User,
-    },
+    Dconf(Vec<String>),
 }
 
 #[derive(Default)]
@@ -184,15 +181,7 @@ impl Preview {
                     }
                 }
             }
-            Preview::Dconf { section, user } => {
-                let dump = cmd::stdout(As::User(user), "dconf", &["dump", &format!("{section}/")])?;
-                lines(&dump)
-                    .into_iter()
-                    .skip(1)
-                    .take_while(|l| !l.starts_with('['))
-                    .filter(|l| !l.is_empty())
-                    .collect()
-            }
+            Preview::Dconf(lines) => lines.clone(),
         })
     }
 }

@@ -190,8 +190,9 @@ impl<'a> Answers<'a> {
                 }
             }
             Answer::Revert => {
-                let does = match item.change {
-                    Change::Removed => "restores",
+                let does = match (item.kind, item.change) {
+                    (crate::sync::kind::Kind::Dconf, _) => "resets",
+                    (_, Change::Removed) => "restores",
                     _ => "deletes",
                 };
                 if !confirm_files(item, does, prompt)? {
@@ -489,8 +490,8 @@ fn progress(done: usize, total: usize, style: Style) -> String {
 fn confirm_files(item: &Item, does: &str, prompt: &mut Prompt) -> Result<bool> {
     match &item.folder {
         Some(folder) => {
-            let files = style::count(folder.files.len(), "file");
-            prompt.confirm(&format!("  That {does} {files}. Go on"))
+            let items = style::count(folder.files.len(), folder.noun);
+            prompt.confirm(&format!("  That {does} {items}. Go on"))
         }
         None => Ok(true),
     }
@@ -499,8 +500,9 @@ fn confirm_files(item: &Item, does: &str, prompt: &mut Prompt) -> Result<bool> {
 fn revert_all(fleet: &Fleet, reverts: &[(String, revert::Owned)]) -> Result<()> {
     let mut record = Record::load()?;
     for (subject, (member, revert)) in reverts {
+        let user = member.map(|i| fleet.members[i].name.as_str());
         match revert::run(fleet, &[(*member, revert)]) {
-            Ok(()) => record.reverted(revert)?,
+            Ok(()) => record.reverted(user, revert)?,
             Err(e) => println!("Couldn't revert {subject}: {e:#}"),
         }
     }

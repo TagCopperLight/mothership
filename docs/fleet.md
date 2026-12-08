@@ -13,6 +13,7 @@ types/workstation/
 └── users/alice/
     ├── home/             alice's home on a workstation, as chezmoi source files
     │   └── .secrets/     secrets templates read, never written to the home
+    ├── dconf.ini         alice's dconf settings, in `dconf dump` format
     └── user.toml         groups, shell, linger, user services, tools and ssh_from
 ```
 
