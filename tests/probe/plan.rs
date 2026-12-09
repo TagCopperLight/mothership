@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    services::registry::tests::{Fake, response},
+    services::registry::tests::{Fake, pushed_after, response},
     util::http::Http,
 };
 use std::{
@@ -13,12 +13,13 @@ fn digest(n: u8) -> String {
 }
 
 fn registry(tags: &[&str], digests: Arc<Mutex<BTreeMap<String, String>>>) -> Client {
-    let tags = serde_json::json!({ "tags": tags }).to_string();
+    let tags: Vec<String> = tags.iter().map(|tag| tag.to_string()).collect();
     let fake = Fake {
         sent: Arc::default(),
         answer: Box::new(move |_, url, _| {
-            if url.ends_with("/tags/list?n=1000") {
-                return response(200, &[], &tags);
+            if url.contains("/tags/list?n=1000") {
+                let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+                return response(200, &[], &pushed_after(&tags, url));
             }
             let tag = url.rsplit('/').next().unwrap();
             let digest = digests.lock().unwrap()[tag].clone();

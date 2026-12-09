@@ -105,7 +105,106 @@ fn tags_follow_the_registrys_pages() {
         }),
     };
     let client = Client::new(Box::new(fake), None).unwrap();
-    assert_eq!(client.tags("ghcr.io/me/app").unwrap(), ["a", "b", "c"]);
+    assert_eq!(client.tags_from("me/app", "b").unwrap(), ["a", "b", "c"]);
+}
+
+fn ghcr(pushed: &'static [&'static str], sent: Sent) -> Client {
+    let fake = Fake {
+        sent,
+        answer: Box::new(move |method, url, _| {
+            if method == "HEAD" {
+                let tag = url.rsplit('/').next().unwrap();
+                return match pushed.contains(&tag) {
+                    true => response(200, &[("Docker-Content-Digest", DIGEST)], ""),
+                    false => response(404, &[], ""),
+                };
+            }
+            response(200, &[], &pushed_after(pushed, url))
+        }),
+    };
+    Client::new(Box::new(fake), None).unwrap()
+}
+
+pub fn pushed_after(pushed: &[&str], url: &str) -> String {
+    let tags = match url.split_once("&last=") {
+        None => pushed.to_vec(),
+        Some((_, last)) => match pushed.iter().position(|tag| *tag == last) {
+            Some(at) => pushed[at + 1..].to_vec(),
+            None => Vec::new(),
+        },
+    };
+    let tags = match tags.is_empty() {
+        true => serde_json::Value::Null,
+        false => serde_json::json!(tags),
+    };
+    serde_json::json!({ "tags": tags }).to_string()
+}
+
+#[test]
+fn ghcr_lists_only_the_tags_pushed_after_the_pin() {
+    let pushed = &["v1.0.0", "pr-1", "v1.1.0", "pr-2", "v1.2.0", "v2.0.0"];
+    let client = ghcr(pushed, Arc::default());
+    assert_eq!(
+        client.tags_from("ghcr.io/me/app", "v1.1.0").unwrap(),
+        ["v1.1.0", "pr-2", "v1.2.0", "v2.0.0"]
+    );
+}
+
+#[test]
+fn ghcr_gives_the_pin_alone_when_nothing_came_after_it() {
+    let sent = Sent::default();
+    let client = ghcr(&["v1.0.0", "v1.1.0"], sent.clone());
+    assert_eq!(
+        client.tags_from("ghcr.io/me/app", "v1.1.0").unwrap(),
+        ["v1.1.0"]
+    );
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn ghcr_lists_every_tag_once_the_pin_is_gone() {
+    let client = ghcr(&["v1.0.0", "v1.2.0"], Arc::default());
+    assert_eq!(
+        client.tags_from("ghcr.io/me/app", "v1.1.0").unwrap(),
+        ["v1.0.0", "v1.2.0"]
+    );
+}
+
+fn busy(retry_after: Option<&'static str>, sent: Sent) -> Client {
+    let tries = Mutex::new(0);
+    let fake = Fake {
+        sent,
+        answer: Box::new(move |_, _, _| {
+            let mut tries = tries.lock().unwrap();
+            *tries += 1;
+            match (*tries, retry_after) {
+                (1, Some(seconds)) => response(429, &[("Retry-After", seconds)], "slow down"),
+                (1, None) => response(429, &[], "slow down"),
+                _ => response(200, &[("Docker-Content-Digest", DIGEST)], ""),
+            }
+        }),
+    };
+    Client {
+        pause: |_| {},
+        ..Client::new(Box::new(fake), None).unwrap()
+    }
+}
+
+#[test]
+fn a_busy_registry_is_asked_again() {
+    let sent = Sent::default();
+    let client = busy(None, sent.clone());
+    assert_eq!(client.digest("me/app", "1.0").unwrap(), DIGEST);
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_registry_busy_for_long_is_not_waited_for() {
+    let sent = Sent::default();
+    let client = busy(Some("3600"), sent.clone());
+    let error = client.digest("me/app", "1.0").unwrap_err();
+    assert_eq!(error.to_string(), "me/app:1.0 answered 429: slow down");
+    assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
 pub struct Stored {

@@ -95,7 +95,7 @@ fn watch(
 ) -> Result<()> {
     let image = &item.image;
     let current = Version::parse(&image.version)?;
-    let (newer, major) = candidates(&current, registry.tags(&image.image)?);
+    let (newer, major) = candidates(&current, registry.tags_from(&image.image, &image.version)?);
     note_major(
         state,
         item.key(),
