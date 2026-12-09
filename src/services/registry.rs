@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Mutex,
+    time::Duration,
 };
 
 const ACCEPT: &str = "Accept: application/vnd.oci.image.index.v1+json, \
@@ -12,7 +13,12 @@ const ACCEPT: &str = "Accept: application/vnd.oci.image.index.v1+json, \
     application/vnd.oci.image.manifest.v1+json";
 const DOCKER_HUB: &str = "docker.io";
 const DOCKER_HUB_API: &str = "registry-1.docker.io";
+const GHCR: &str = "ghcr.io";
 const TAGS_PAGE: usize = 1000;
+const BUSY: u16 = 429;
+const BUSY_TRIES: usize = 3;
+const BUSY_WAIT: Duration = Duration::from_secs(1);
+const BUSY_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Default)]
 struct Config {
@@ -29,6 +35,7 @@ pub struct Client {
     http: Box<dyn Http>,
     logins: BTreeMap<String, String>,
     tokens: Mutex<HashMap<String, String>>,
+    pause: fn(Duration),
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,6 +101,7 @@ impl Client {
             http,
             logins,
             tokens: Mutex::new(HashMap::new()),
+            pause: std::thread::sleep,
         })
     }
 
@@ -179,7 +187,7 @@ impl Client {
             if !location.starts_with("https://") {
                 bail!("{image}'s registry moved {digest} to {location}, which isn't https");
             }
-            response = self.http.send(&Request {
+            response = self.send(&Request {
                 method: "GET",
                 url: &location,
                 headers: Vec::new(),
@@ -189,16 +197,31 @@ impl Client {
         verified(response.ok(&format!("{image}@{digest}"))?.body, digest)
     }
 
-    pub fn tags(&self, image: &str) -> Result<Vec<String>> {
+    pub fn tags_from(&self, image: &str, pinned: &str) -> Result<Vec<String>> {
         let name = name(image);
+        if name.host != GHCR {
+            return self.list(&name, image, None);
+        }
+        let mut after = self.list(&name, image, Some(pinned))?;
+        if after.is_empty() && self.digest_if_any(image, pinned)?.is_none() {
+            return self.list(&name, image, None);
+        }
+        after.insert(0, pinned.to_owned());
+        Ok(after)
+    }
+
+    fn list(&self, name: &Name, image: &str, after: Option<&str>) -> Result<Vec<String>> {
         let mut url = format!(
             "https://{}/v2/{}/tags/list?n={TAGS_PAGE}",
             name.api(),
             name.path
         );
+        if let Some(tag) = after {
+            url.push_str(&format!("&last={tag}"));
+        }
         let mut all = Vec::new();
         loop {
-            let response = self.get(&name, "GET", &url, &[])?.ok(image)?;
+            let response = self.get(name, "GET", &url, &[])?.ok(image)?;
             let page: Tags = serde_json::from_slice(&response.body)
                 .with_context(|| format!("reading {image}'s tags"))?;
             all.extend(page.tags.unwrap_or_default());
@@ -218,7 +241,7 @@ impl Client {
             if let Some(token) = token {
                 headers.push(format!("Authorization: Bearer {token}"));
             }
-            self.http.send(&Request {
+            self.send(&Request {
                 method,
                 url,
                 headers,
@@ -270,7 +293,6 @@ impl Client {
             None => Vec::new(),
         };
         let response = self
-            .http
             .send(&Request {
                 method: "GET",
                 url: &url,
@@ -284,6 +306,25 @@ impl Client {
             .token
             .or(token.access_token)
             .context("the registry gave no token")
+    }
+
+    fn send(&self, request: &Request) -> Result<Response> {
+        let mut response = self.http.send(request)?;
+        for _ in 1..BUSY_TRIES {
+            if response.status != BUSY {
+                break;
+            }
+            let wait = response
+                .header("retry-after")
+                .and_then(|seconds| seconds.parse().ok())
+                .map_or(BUSY_WAIT, Duration::from_secs);
+            if wait > BUSY_WAIT_LIMIT {
+                break;
+            }
+            (self.pause)(wait);
+            response = self.http.send(request)?;
+        }
+        Ok(response)
     }
 }
 

@@ -80,10 +80,14 @@ where
         match run() {
             Ok(()) => return Ok(()),
             Err(error) => {
-                last = Err(error);
                 if attempt < attempts {
+                    log::warn(&format!(
+                        "The probe failed and tries again in {} seconds: {error:#}",
+                        RETRY_COOLDOWN.as_secs()
+                    ));
                     pause(RETRY_COOLDOWN);
                 }
+                last = Err(error);
             }
         }
     }
@@ -193,7 +197,9 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         )),
     };
     if found.updates.is_empty() && released.updates.is_empty() {
-        log::info("Every image and release is up to date.");
+        if failures.is_empty() {
+            log::info("Every image and release is up to date.");
+        }
         return failed();
     }
     let signing = setting.credentials.join(unit::SIGNING);

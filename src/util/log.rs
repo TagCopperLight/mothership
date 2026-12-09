@@ -25,6 +25,10 @@ pub fn error(text: &str) {
     write(Level::Error, None, text);
 }
 
+pub fn warn(text: &str) {
+    write(Level::Warn, None, text);
+}
+
 pub fn info(text: &str) {
     write(Level::Info, None, text);
 }
