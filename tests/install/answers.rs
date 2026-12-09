@@ -7,12 +7,21 @@ fn parse(args: &[&str]) -> Result<Flags> {
 #[test]
 fn flags_take_a_value_each_and_options_add_up() {
     let flags = parse(&[
-        "--type", "server", "--option", "a", "--option", "b", "--layout", "beside",
+        "--type",
+        "server",
+        "--option",
+        "a",
+        "--option",
+        "b",
+        "--layout",
+        "beside",
+        "--skip-restore",
     ])
     .unwrap();
     assert_eq!(flags.device_type.as_deref(), Some("server"));
     assert_eq!(flags.options, ["a", "b"]);
     assert_eq!(flags.layout, Some(Layout::Beside));
+    assert!(flags.skip_restore);
     assert_eq!(flags.only_on_the_iso(), Some("--layout"));
 }
 
@@ -41,6 +50,10 @@ fn flags_refuse_what_they_can_not_mean() {
     assert_eq!(
         error(&["--remove-unlisted", "maybe"]),
         "--remove-unlisted is yes or no, not maybe"
+    );
+    assert_eq!(
+        error(&["--skip-restore", "--skip-restore"]),
+        "--skip-restore is given twice"
     );
 }
 

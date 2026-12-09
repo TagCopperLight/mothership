@@ -40,9 +40,19 @@ struct UserRecord {
     dconf: dconf::Entries,
 }
 
+#[derive(Default)]
+pub struct Skipped<'a> {
+    pub users: Vec<(usize, &'a User)>,
+    pub units: Vec<&'a str>,
+}
+
 impl Record {
     pub fn load() -> Result<Self> {
         file::read_json(Path::new(PATH))
+    }
+
+    pub fn recorded() -> bool {
+        Path::new(PATH).exists()
     }
 
     pub fn save(&self) -> Result<()> {
@@ -165,7 +175,7 @@ impl Record {
         fleet: &Fleet,
         before: &Record,
         etc_root: &Path,
-        skipped: &[(usize, &User)],
+        skipped: &Skipped,
     ) -> Result<Record> {
         let mut etc = BTreeMap::new();
         for rel in &fleet.etc {
@@ -228,7 +238,7 @@ impl Record {
                 installers: config.installers.iter().map(|i| i.name.clone()).collect(),
                 dconf,
             };
-            for (_, change) in skipped.iter().filter(|(owner, _)| *owner == i) {
+            for (_, change) in skipped.users.iter().filter(|(owner, _)| *owner == i) {
                 match change {
                     User::Linger(_) => record.linger = old.linger,
                     User::Unit(Unit::Enable(unit) | Unit::Disable(unit)) => {
@@ -254,9 +264,17 @@ impl Record {
             users.insert(member.name.clone(), record);
         }
         users.extend(missing);
+        let mut services: BTreeSet<String> = fleet.system.services.iter().cloned().collect();
+        for unit in &skipped.units {
+            if before.services.contains(*unit) {
+                services.insert((*unit).to_owned());
+            } else {
+                services.remove(*unit);
+            }
+        }
         Ok(Record {
             packages: fleet.packages(),
-            services: fleet.system.services.iter().cloned().collect(),
+            services,
             etc,
             binaries,
             users,

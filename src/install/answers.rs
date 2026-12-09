@@ -25,15 +25,24 @@ pub struct Flags {
     pub timezone: Option<String>,
     pub disk: Option<String>,
     pub layout: Option<Layout>,
+    pub skip_restore: bool,
 }
 
 pub const ADMIN: &str = "--admin";
+pub const SKIP_RESTORE: &str = "--skip-restore";
 
 impl Flags {
     pub fn parse(args: &[String]) -> Result<Flags> {
         let mut flags = Flags::default();
         let mut args = args.iter();
         while let Some(flag) = args.next() {
+            if flag == SKIP_RESTORE {
+                if flags.skip_restore {
+                    bail!("{flag} is given twice");
+                }
+                flags.skip_restore = true;
+                continue;
+            }
             let value = match args.next() {
                 Some(value) if !value.starts_with("--") => value.clone(),
                 _ => bail!("{flag} needs a value"),

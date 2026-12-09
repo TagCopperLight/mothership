@@ -640,6 +640,60 @@ pub fn unbound(places: &Places, service: &Service) -> Result<Option<String>> {
     Ok(None)
 }
 
+pub fn prepare_only(
+    engine: &dyn Engine,
+    places: &Places,
+    wanted: &Wanted,
+    unconfirmed: &mut Unconfirmed,
+) -> Result<()> {
+    let service = wanted.service;
+    let name = &service.name;
+    if service.unbuilt() {
+        bail!("{name} waits for the fleet's CI to build its recipe");
+    }
+    for (image_name, image) in &service.images {
+        if !unconfirmed.waits(&wanted.key, image_name, &image.pin()) {
+            continue;
+        }
+        style::step(&format!(
+            "Checking where {name}'s {image_name} image comes from"
+        ));
+        if let Some(why) = engine.confirm(&wanted.key, image, &image.pin())? {
+            bail!("{why}");
+        }
+        unconfirmed.confirm(&wanted.key, image_name);
+    }
+    let project = Project {
+        name,
+        dir: places.project(name),
+        env: env(wanted.rendered),
+    };
+    let publish = unbound(places, service)?.is_none();
+    let (_, data, owners) = prepare_with(
+        engine,
+        places,
+        wanted,
+        &Deployed::default(),
+        &project,
+        publish,
+    )?;
+    if !owners.is_empty() {
+        engine.give(&data, &owners)?;
+    }
+    Ok(())
+}
+
+pub fn record_prepared(
+    engine: &dyn Engine,
+    places: &Places,
+    wanted: &Wanted,
+    unconfirmed: &mut Unconfirmed,
+) -> Result<()> {
+    let outcome = prepare_only(engine, places, wanted, unconfirmed);
+    unconfirmed.save()?;
+    outcome
+}
+
 pub fn record(
     engine: &dyn Engine,
     places: &Places,
@@ -732,6 +786,17 @@ fn prepare(
     entry: &Deployed,
     project: &Project,
 ) -> Result<(BTreeMap<PathBuf, String>, PathBuf, Owners)> {
+    prepare_with(engine, places, wanted, entry, project, true)
+}
+
+fn prepare_with(
+    engine: &dyn Engine,
+    places: &Places,
+    wanted: &Wanted,
+    entry: &Deployed,
+    project: &Project,
+    publish: bool,
+) -> Result<(BTreeMap<PathBuf, String>, PathBuf, Owners)> {
     let service = wanted.service;
     let files = write_files(places, wanted, entry)?;
     let images = write_override(places, service, &service.pins(), Stage::Checked)?;
@@ -743,7 +808,9 @@ fn prepare(
     compose::check_written(&text, &project.dir).with_context(shown)?;
     let checked = engine.config(project)?;
     compose::check(&checked, &service.name, &project.dir, &data, &images).with_context(shown)?;
-    write_override(places, service, &service.pins(), Stage::Published(&checked))?;
+    if publish {
+        write_override(places, service, &service.pins(), Stage::Published(&checked))?;
+    }
     style::step(&format!("Pulling {}'s images", service.name));
     engine.pull(project)?;
     let owners = owner::wanted(

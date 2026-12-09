@@ -22,8 +22,8 @@
 3. **Prepare the disk**, on a live installer only, and install the base system.
 4. **Create the users** the type lists, and ask for the clone owner's password.
 5. **Create the machine's keys** (age, SSH, signing) and get the fleet to trust them.
-6. **Apply** the fleet, keeping stopped the services whose data a backup tool saves, so none starts empty.
-7. **Restore the data**, then start those services.
+6. **Apply** the fleet. When the fleet configures `bunker` (`/etc/bunker/config.toml`), install prepares container services without starting them and holds back `bunker*.timer` and automatic apply so nothing starts empty.
+7. **Restore the data** with `bunker restore --all` (unless `--skip-restore` is passed), then start the held-back services and timers. If restoring fails, install stops with services still stopped so the owner can fix the cause and run install again; re-running install after a completed restore skips it.
 8. **Remove extra packages**, on an installed system only, once the owner agrees.
 
 On a live installer, steps 4 to 6 run inside the new system before it boots, and the first boot finishes what needs a running system, such as user services.

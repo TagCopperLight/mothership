@@ -297,6 +297,10 @@ impl Unit {
 pub type Owned<'a> = (Option<usize>, &'a Revert);
 
 pub fn run(fleet: &Fleet, reverts: &[Owned]) -> Result<()> {
+    run_with(fleet, reverts, services::Mode::Full)
+}
+
+pub fn run_with(fleet: &Fleet, reverts: &[Owned], services_mode: services::Mode) -> Result<()> {
     let mut machine = Vec::new();
     let mut users: Vec<Vec<&User>> = fleet.members.iter().map(|_| Vec::new()).collect();
     for (owner, revert) in reverts {
@@ -306,7 +310,7 @@ pub fn run(fleet: &Fleet, reverts: &[Owned]) -> Result<()> {
             (Revert::User(_), None) => bail!("a user's change came without its user"),
         }
     }
-    run_machine(fleet, &machine)?;
+    run_machine(fleet, &machine, services_mode)?;
     for (member, mine) in fleet.members.iter().zip(&users) {
         if !mine.is_empty() {
             run_member(fleet, member, mine)?;
@@ -315,7 +319,7 @@ pub fn run(fleet: &Fleet, reverts: &[Owned]) -> Result<()> {
     Ok(())
 }
 
-fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
+fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mode) -> Result<()> {
     let (mut install, mut uninstall, mut etc, mut units, mut users, mut containers) = (
         Vec::new(),
         Vec::new(),
@@ -351,7 +355,7 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
         .into_iter()
         .partition(|action| action.takes_away());
     if !removals.is_empty() {
-        services::run(fleet, &removals)?;
+        services::run(fleet, &removals, services_mode)?;
     }
     if !uninstall.is_empty() {
         distro.uninstall(&fleet.listed_packages(), &uninstall)?;
@@ -389,7 +393,7 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine]) -> Result<()> {
         create_user(name, shell.as_deref())?;
     }
     if !containers.is_empty() {
-        services::run(fleet, &containers)?;
+        services::run(fleet, &containers, services_mode)?;
     }
     if let Some(applying) = applying {
         super::automatic::set(applying)?;
