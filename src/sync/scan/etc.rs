@@ -292,9 +292,8 @@ enum Compare {
 }
 
 fn compare(fleet: &Fleet, rel: &Path, path: &Path) -> Result<Compare> {
-    let source = fleet.etc_source(rel);
-    let same = if fs::symlink_metadata(&source)?.is_symlink() {
-        let wanted = fs::read_link(&source)?;
+    let same = if fleet.etc_is_link(rel)? {
+        let wanted = fs::read_link(fleet.etc_source(rel))?;
         fs::read_link(path).map(|target| target == wanted)
     } else {
         let wanted = fleet.etc_contents(rel)?;

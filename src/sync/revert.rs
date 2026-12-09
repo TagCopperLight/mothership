@@ -518,7 +518,7 @@ fn change_etc(fleet: &Fleet, change: &Etc) -> Result<()> {
                 Some(check) => run_check(check, new).context("the fleet's version fails its check"),
                 None => Ok(()),
             };
-            if fs::symlink_metadata(&source)?.is_symlink() {
+            if fleet.etc_is_link(rel)? {
                 file::link_checked(path, &fs::read_link(&source)?, check)
             } else {
                 let mode = fleet.etc_mode(rel)?.0;

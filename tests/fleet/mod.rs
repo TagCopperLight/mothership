@@ -354,3 +354,26 @@ fn a_layer_shares_nothing_twice_and_holds_no_secret() {
     let outside = checkout("include = [\"../types\"]\n");
     refused(&outside, &[], &intel(), "isn't a plain name");
 }
+
+#[test]
+fn a_linked_etc_secret_is_not_treated_as_a_symlink() {
+    let dir = checkout("");
+    let etc = dir.path().join("types/workstation/etc");
+    fs::create_dir_all(etc.join("bunker")).unwrap();
+    fs::create_dir_all(dir.path().join("shared/.secrets")).unwrap();
+    fs::write(dir.path().join("shared/.secrets/password.age"), "sealed").unwrap();
+    std::os::unix::fs::symlink(
+        "../../../../shared/.secrets/password.age",
+        etc.join("bunker/password.age"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        "/run/systemd/resolve/stub-resolv.conf",
+        etc.join("resolv.conf"),
+    )
+    .unwrap();
+
+    let repo = Repo::new(dir.path().to_path_buf(), "workstation", &[], &intel()).unwrap();
+    assert!(!repo.etc_is_link(Path::new("bunker/password")).unwrap());
+    assert!(repo.etc_is_link(Path::new("resolv.conf")).unwrap());
+}

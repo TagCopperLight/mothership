@@ -461,6 +461,13 @@ impl Repo {
         PathBuf::from(name)
     }
 
+    pub fn etc_is_link(&self, rel: &Path) -> Result<bool> {
+        if self.secret_etc.contains(rel) {
+            return Ok(false);
+        }
+        Ok(fs::symlink_metadata(self.etc_source(rel))?.is_symlink())
+    }
+
     pub fn etc_mode(&self, rel: &Path) -> Result<Mode> {
         if let Some(mode) = self.system.etc_modes.get(rel) {
             return Ok(*mode);
