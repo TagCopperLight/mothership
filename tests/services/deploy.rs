@@ -725,3 +725,38 @@ fn the_data_a_non_root_image_mounts_goes_to_its_user() {
         "an update gives the data once the old version stopped: {calls:?}"
     );
 }
+
+#[test]
+fn prepare_only_stages_files_data_and_images_without_starting() {
+    let world = World::new();
+    let data = world.places.data("app");
+    let engine = Fake {
+        app: serde_json::json!({ "volumes": [
+            { "type": "bind", "source": data.join("db"), "target": "/db" },
+        ]}),
+        image_user: "node".into(),
+        image_files: BTreeMap::from([(
+            "/etc/passwd".into(),
+            "root:x:0:0::/root:/bin/sh\nnode:x:1000:1001::/home/node:/bin/sh\n".into(),
+        )]),
+        ..Fake::default()
+    };
+    let service = world.pin("1.0.0", A);
+    let rendered = service.render(&Keys::default()).unwrap();
+    let wanted = Wanted {
+        service: &service,
+        key: "server/app".into(),
+        rendered: &rendered,
+        fleet: fingerprint(&service, &rendered),
+        overwrite: Vec::new(),
+    };
+    let mut unconfirmed = Unconfirmed::default();
+    prepare_only(&engine, &world.places, &wanted, &mut unconfirmed).unwrap();
+    assert_eq!(
+        engine.calls(),
+        ["config", "pull", "read /etc/passwd", "give db 1000:1001"]
+    );
+    assert!(world.places.project("app").join(COMPOSE).is_file());
+    assert!(world.places.project("app").join(OVERRIDE).is_file());
+    assert!(world.places.data("app").is_dir());
+}

@@ -1,6 +1,6 @@
 use super::{
     CARRIED_KEY, FROM_ISO,
-    answers::{self, ADMIN, Flags, Saved},
+    answers::{self, ADMIN, Flags, SKIP_RESTORE, Saved},
     boot, disk, net, repo,
 };
 use crate::trust::update::BINARY;
@@ -102,9 +102,12 @@ pub fn run(flags: &Flags, prompt: &mut Prompt) -> Result<()> {
     fs::copy(env::current_exe()?, &binary)?;
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
 
-    let args = [disk::ROOT, BINARY, "install", ADMIN, &admin];
+    let mut args = vec![disk::ROOT, BINARY, "install", ADMIN, &admin];
+    if flags.skip_restore {
+        args.push(SKIP_RESTORE);
+    }
     let mut chroot = Command::new("arch-chroot");
-    chroot.args(args).env(FROM_ISO, "1");
+    chroot.args(&args).env(FROM_ISO, "1");
     cmd::status(chroot, "arch-chroot", &args)?;
     disk::close()?;
     Saved::forget()?;

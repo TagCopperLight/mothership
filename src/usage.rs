@@ -40,13 +40,14 @@ const COMMANDS: [(&str, &str, &str); 11] = [
     ("version", "", "print mothership's version"),
 ];
 
-pub const INSTALL_FLAGS: [(&str, &str); 9] = [
+pub const INSTALL_FLAGS: [(&str, &str); 10] = [
     ("fleet", "<url>"),
     ("type", "<type>"),
     ("option", "<option>"),
     ("hostname", "<name>"),
     ("admin", "<user>"),
     ("remove-unlisted", "yes|no"),
+    ("skip-restore", ""),
     ("timezone", "<zone>"),
     ("disk", "<disk>"),
     ("layout", "wipe|beside"),
@@ -80,7 +81,10 @@ pub fn install() -> String {
     let mut text = String::from("usage: sudo mothership install [options]\n");
     text.push_str("Each option answers one of install's questions:\n");
     for (flag, value) in INSTALL_FLAGS {
-        text.push_str(&format!("  --{flag} {value}\n"));
+        match value.is_empty() {
+            true => text.push_str(&format!("  --{flag}\n")),
+            false => text.push_str(&format!("  --{flag} {value}\n")),
+        }
     }
     text.push_str(
         "--option repeats, and --timezone, --disk and --layout work only from the Arch ISO.",
@@ -97,12 +101,13 @@ pub fn fish() -> String {
         ));
     }
     for (flag, value) in INSTALL_FLAGS {
-        let values = match value.contains('|') {
-            true => format!(" -a {}", quoted(&value.replace('|', " "))),
-            false => String::new(),
+        let arg = match value {
+            "" => String::new(),
+            v if v.contains('|') => format!(" -x -a {}", quoted(&v.replace('|', " "))),
+            _ => " -x".to_owned(),
         };
         lines.push(format!(
-            "complete -c mothership -n '__fish_seen_subcommand_from install' -l {flag} -x{values}"
+            "complete -c mothership -n '__fish_seen_subcommand_from install' -l {flag}{arg}"
         ));
     }
     lines.join("\n") + "\n"

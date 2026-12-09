@@ -15,7 +15,7 @@ pub mod start;
 pub mod state;
 pub mod version;
 
-pub use apply::{Action, problems, run};
+pub use apply::{Action, Mode, problems, run};
 pub use check::Check;
 pub use port::{Network, Port, Published};
 

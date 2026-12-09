@@ -10,6 +10,12 @@ use crate::{fleet::Fleet, probe, util::file, util::http::Curl, util::style};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Full,
+    Prepare,
+}
+
 pub enum Action {
     Setup,
     Teardown,
@@ -52,7 +58,7 @@ impl Action {
     }
 }
 
-pub fn run(fleet: &Fleet, actions: &[&Action]) -> Result<()> {
+pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
     for action in actions {
         match action {
             Action::Setup => {
@@ -103,7 +109,9 @@ pub fn run(fleet: &Fleet, actions: &[&Action]) -> Result<()> {
         })
         .collect();
     let wanted = |name: &str| !busy.contains(&name) && (set_up || bind.contains(&name));
-    failed.extend(start::services(&docker, &places, &state, None, &wanted));
+    if mode == Mode::Full {
+        failed.extend(start::services(&docker, &places, &state, None, &wanted));
+    }
     let mut deploys: Vec<&str> = Vec::new();
     let mut overwrite: Vec<(&str, PathBuf)> = Vec::new();
     for action in actions {
@@ -146,7 +154,11 @@ pub fn run(fleet: &Fleet, actions: &[&Action]) -> Result<()> {
                 .collect(),
             ..Wanted::of(fleet, service, &rendered)
         };
-        if let Err(e) = deploy::record(&docker, &places, &wanted, &mut state, &mut unconfirmed) {
+        let outcome = match mode {
+            Mode::Full => deploy::record(&docker, &places, &wanted, &mut state, &mut unconfirmed),
+            Mode::Prepare => deploy::record_prepared(&docker, &places, &wanted, &mut unconfirmed),
+        };
+        if let Err(e) = outcome {
             failed.push(format!("{name}: {e:#}"));
         }
     }

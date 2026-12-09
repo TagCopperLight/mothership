@@ -340,7 +340,7 @@ linger = true
         r.etc.insert(machine.path("dropped.conf"), md5("old"));
     });
 
-    let after = Record::after(&fleet, &before, machine.dir.path(), &[]).unwrap();
+    let after = Record::after(&fleet, &before, machine.dir.path(), &Skipped::default()).unwrap();
     let names = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
     assert_eq!(names(&after.packages), ["vim", "zip"]);
     assert_eq!(names(&after.services), ["sshd.service"]);
@@ -362,7 +362,13 @@ fn a_user_the_machine_lacked_keeps_their_old_entry() {
     let mut fleet = fleet(checkout.path(), "", "linger = true\n", &[]);
     fleet.members.clear();
     let machine = Machine::new();
-    let after = Record::after(&fleet, &Record::default(), machine.dir.path(), &[]).unwrap();
+    let after = Record::after(
+        &fleet,
+        &Record::default(),
+        machine.dir.path(),
+        &Skipped::default(),
+    )
+    .unwrap();
     assert!(after.users.is_empty());
 }
 
@@ -371,7 +377,7 @@ fn what_apply_skipped_keeps_its_old_entry_so_the_next_apply_brings_it() {
     let checkout = TempDir::new().unwrap();
     let fleet = fleet(
         checkout.path(),
-        "",
+        "services = [\"bunker.timer\", \"sshd.service\"]\n",
         "user_services = [\"app.service\", \"kept.service\"]\nlinger = true\n",
         &[],
     );
@@ -384,9 +390,13 @@ fn what_apply_skipped_keeps_its_old_entry_so_the_next_apply_brings_it() {
     });
     let enable = User::Unit(Unit::Enable("app.service".into()));
     let disable = User::Unit(Unit::Disable("dropped.service".into()));
-    let skipped = [(0, &enable), (0, &disable), (0, &User::Linger(true))];
+    let skipped = Skipped {
+        users: vec![(0, &enable), (0, &disable), (0, &User::Linger(true))],
+        units: vec!["bunker.timer"],
+    };
     let machine = Machine::new();
     let after = Record::after(&fleet, &before, machine.dir.path(), &skipped).unwrap();
+    assert_eq!(after.services, BTreeSet::from(["sshd.service".to_owned()]));
     let me = &after.users["me"];
     assert_eq!(
         me.user_services,

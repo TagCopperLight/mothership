@@ -5,6 +5,7 @@ mod disk;
 mod iso;
 mod net;
 mod repo;
+pub mod restore;
 mod trust;
 
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     package::{self, Distro},
     services,
     sync::apply::{self, ServiceManager},
+    sync::record::Record,
     sync::revert,
     sync::scan,
     system::host,
@@ -49,10 +51,11 @@ fn here(flags: &Flags, prompt: &mut Prompt, chroot: bool) -> Result<()> {
     if flags.remove_unlisted.is_some() && distro != Distro::Debian {
         bail!("--remove-unlisted only means something on Debian and Ubuntu");
     }
+    let fresh = !Path::new(fleet::MACHINE).exists();
     let started;
-    let flags = match Path::new(fleet::MACHINE).exists() {
-        true => flags,
-        false => {
+    let flags = match fresh {
+        false => flags,
+        true => {
             started = Flags {
                 admin: Some(start_server(flags, prompt, distro)?),
                 ..flags.clone()
@@ -60,6 +63,11 @@ fn here(flags: &Flags, prompt: &mut Prompt, chroot: bool) -> Result<()> {
             &started
         }
     };
+    if flags.skip_restore {
+        restore::clear_pending()?;
+    } else if fresh || chroot || !Record::recorded() {
+        restore::mark_pending()?;
+    }
     let dir = Path::new(checkout::DIR);
     let machine = Here::load()?.machine(&Machines::load(dir)?)?;
     let members = Repo::for_machine(dir.into(), &machine)?.profiles;
@@ -88,10 +96,22 @@ fn here(flags: &Flags, prompt: &mut Prompt, chroot: bool) -> Result<()> {
         _ => {}
     }
     services::ask_republished(&fleet, &mut |question| prompt.confirm(question))?;
-    apply::unasked(match chroot {
+    let service_manager = match chroot {
         true => ServiceManager::Missing,
         false => ServiceManager::Running,
-    })?;
+    };
+    let restoring = !flags.skip_restore && restore::is_pending() && restore::configured(&fleet);
+    if !restoring {
+        restore::clear_pending()?;
+        apply::unasked(service_manager, apply::Mode::Full)?;
+    } else if chroot {
+        apply::unasked(service_manager, apply::Mode::BeforeRestore)?;
+    } else {
+        apply::unasked(service_manager, apply::Mode::BeforeRestore)?;
+        restore::run()?;
+        restore::clear_pending()?;
+        apply::unasked(service_manager, apply::Mode::Full)?;
+    }
     checkout::require_admin_sudo()?;
     if distro == Distro::Debian {
         let listed = Fleet::load()?.listed_packages();

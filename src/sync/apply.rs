@@ -1,11 +1,12 @@
 use crate::{
-    fleet::{Fleet, checkout::Unsaved},
+    fleet::{Applying, Fleet, checkout::Unsaved},
+    install::restore,
     package::Db,
     release, services,
     sync::applied::Applied,
     sync::item::{Change, Secret, Section},
-    sync::record::Record,
-    sync::revert::{self, Machine, Revert, User},
+    sync::record::{Record, Skipped},
+    sync::revert::{self, Machine, Revert, Unit, User},
     sync::scan::{self, Checks},
     trust,
     trust::update::{self, Outcome},
@@ -15,7 +16,7 @@ use crate::{
     util::style::Style,
 };
 use anyhow::Result;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ServiceManager {
@@ -23,11 +24,18 @@ pub enum ServiceManager {
     Missing,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Full,
+    BeforeRestore,
+}
+
 pub fn run() -> Result<()> {
     let mut prompt = Prompt::new();
     let Some(fleet) = follow(
         &mut |question| prompt.confirm(question),
         ServiceManager::Running,
+        Mode::Full,
     )?
     else {
         return Ok(());
@@ -37,21 +45,23 @@ pub fn run() -> Result<()> {
 }
 
 pub fn unattended() -> Result<()> {
-    match follow(&mut |_| Ok(true), ServiceManager::Running)? {
+    match follow(&mut |_| Ok(true), ServiceManager::Running, Mode::Full)? {
         Some(fleet) => settled(&fleet),
         None => Ok(()),
     }
 }
 
-pub fn unasked(service_manager: ServiceManager) -> Result<()> {
-    follow(&mut |_| Ok(true), service_manager).map(drop)
+pub fn unasked(service_manager: ServiceManager, mode: Mode) -> Result<()> {
+    follow(&mut |_| Ok(true), service_manager, mode).map(drop)
 }
 
 fn follow(
     ask: &mut dyn FnMut(&str) -> Result<bool>,
     service_manager: ServiceManager,
+    mode: Mode,
 ) -> Result<Option<Fleet>> {
     let mut applied = Applied::default();
+    let mut prepared = BTreeSet::new();
     match update::follow_fleet(&mut || ask("Update"))? {
         Outcome::Declined => {
             println!("Apply stops: the fleet's changes may need that version.");
@@ -60,7 +70,13 @@ fn follow(
         Outcome::Updated(version) => applied.updated(version),
         Outcome::Current => {}
     }
-    while round(&mut || ask("Apply"), service_manager, &mut applied)? {}
+    while round(
+        &mut || ask("Apply"),
+        service_manager,
+        mode,
+        &mut applied,
+        &mut prepared,
+    )? {}
     applied.write();
     let fleet = Fleet::load()?;
     usage::keep_completion()?;
@@ -83,7 +99,9 @@ fn settled(fleet: &Fleet) -> Result<()> {
 fn round(
     approve: &mut dyn FnMut() -> Result<bool>,
     service_manager: ServiceManager,
+    mode: Mode,
     applied: &mut Applied,
+    prepared: &mut BTreeSet<String>,
 ) -> Result<bool> {
     let fleet = Fleet::load()?;
     let db = Db::load()?;
@@ -99,7 +117,9 @@ fn round(
         Vec::new(),
         0,
     );
-    let mut skipped: Vec<(usize, &User)> = Vec::new();
+    let mut skipped = Skipped::default();
+    let mut held = 0usize;
+    let mut newly_prepared = Vec::new();
     for item in &items {
         match (&item.revert, item.member) {
             (Some(Revert::User(change)), Some(i))
@@ -107,9 +127,43 @@ fn round(
                     && service_manager == ServiceManager::Missing
                     && change.needs_service_manager() =>
             {
-                skipped.push((i, change))
+                skipped.users.push((i, change))
+            }
+            (Some(Revert::Machine(Machine::Unit(Unit::Enable(unit)))), _)
+                if item.section == Section::Fleet
+                    && mode == Mode::BeforeRestore
+                    && restore::is_bunker_timer(unit) =>
+            {
+                skipped.units.push(unit);
+                held += 1;
+            }
+            (Some(Revert::Machine(Machine::Applying(Applying::Automatic))), _)
+                if item.section == Section::Fleet && mode == Mode::BeforeRestore =>
+            {
+                held += 1;
+            }
+            (
+                Some(Revert::Machine(Machine::Container(
+                    services::Action::Start(_) | services::Action::Probe,
+                ))),
+                _,
+            ) if item.section == Section::Fleet && mode == Mode::BeforeRestore => {
+                held += 1;
+            }
+            (Some(Revert::Machine(Machine::Container(services::Action::Deploy(name)))), _)
+                if item.section == Section::Fleet
+                    && mode == Mode::BeforeRestore
+                    && (service_manager == ServiceManager::Missing || prepared.contains(name)) =>
+            {
+                held += 1;
             }
             (Some(revert), member) if item.section == Section::Fleet => {
+                if mode == Mode::BeforeRestore
+                    && let Revert::Machine(Machine::Container(services::Action::Deploy(name))) =
+                        revert
+                {
+                    newly_prepared.push(name.clone());
+                }
                 todo.push(item);
                 reverts.push((member, revert));
             }
@@ -129,11 +183,14 @@ fn round(
 
     let style = Style::stdout();
     scan::print_section(&fleet, Section::Fleet, &todo, style);
-    if !skipped.is_empty() {
+    if !skipped.users.is_empty() {
         println!(
             "{} left for the machine's first start, which runs a service manager",
-            skipped.len()
+            skipped.users.len()
         );
+    }
+    if held > 0 {
+        println!("{held} held back until bunker restores the machine's data");
     }
     for (items, why) in [
         (&edited, "they were edited on this machine"),
@@ -152,10 +209,15 @@ fn round(
             style.command("review")
         );
     }
+    let services_mode = match mode {
+        Mode::Full => services::Mode::Full,
+        Mode::BeforeRestore => services::Mode::Prepare,
+    };
     if todo.is_empty() {
         println!("Nothing to apply.");
     } else if approve()? {
-        revert::run(&fleet, &reverts)?;
+        revert::run_with(&fleet, &reverts, services_mode)?;
+        prepared.extend(newly_prepared);
         applied.add(&fleet, &reverts);
     } else {
         return Ok(false);
