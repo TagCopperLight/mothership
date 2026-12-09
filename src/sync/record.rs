@@ -181,11 +181,14 @@ impl Record {
             }
         }
         let mut binaries = BTreeMap::new();
-        for release in fleet.system.releases.values() {
+        for (release_name, release) in &fleet.system.releases {
             for (name, binary) in &release.binaries {
+                let wanted = binary
+                    .here()
+                    .with_context(|| format!("releases.{release_name}.binaries.{name}"))?;
                 let path = crate::release::path(name);
                 let entry = match hash::sha256_file(&path)? {
-                    Some(actual) if actual == binary.sha256 => Some(actual),
+                    Some(actual) if actual == wanted.sha256 => Some(actual),
                     _ => before.binaries.get(&path).cloned(),
                 };
                 binaries.extend(entry.map(|entry| (path, entry)));

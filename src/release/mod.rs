@@ -46,10 +46,63 @@ pub struct Release {
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(untagged)]
+pub enum Binary {
+    Single(File),
+    PerArch(BTreeMap<String, File>),
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(deny_unknown_fields)]
-pub struct Binary {
+pub struct File {
     pub asset: String,
     pub sha256: String,
+}
+
+impl Binary {
+    #[cfg(test)]
+    pub fn single(asset: impl Into<String>, sha256: impl Into<String>) -> Self {
+        Self::Single(File {
+            asset: asset.into(),
+            sha256: sha256.into(),
+        })
+    }
+
+    pub fn for_arch(&self, arch: &str) -> Result<&File> {
+        match self {
+            Self::Single(file) => Ok(file),
+            Self::PerArch(arches) => arches
+                .get(arch)
+                .with_context(|| format!("it names no binary for {arch}")),
+        }
+    }
+
+    pub fn here(&self) -> Result<&File> {
+        self.for_arch(std::env::consts::ARCH)
+    }
+
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Single(file) => file.check(),
+            Self::PerArch(arches) => {
+                if arches.is_empty() {
+                    bail!("it names no architecture");
+                }
+                for (arch, file) in arches {
+                    fleet::check_name(arch)?;
+                    file.check().with_context(|| arch.clone())?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl File {
+    fn check(&self) -> Result<()> {
+        fleet::check_name(&self.asset)?;
+        check_sha256(&self.sha256)
+    }
 }
 
 impl Release {
@@ -64,13 +117,14 @@ impl Release {
         if self.binaries.is_empty() {
             bail!("it names no binary");
         }
-        for (binary, Binary { asset, sha256 }) in &self.binaries {
+        for (binary, entry) in &self.binaries {
             fleet::check_name(binary)?;
-            fleet::check_name(asset)?;
             if path(binary) == Path::new(update::BINARY) {
                 bail!("mothership updates itself from mothership.toml");
             }
-            check_sha256(sha256).with_context(|| format!("binaries.{binary}"))?;
+            entry
+                .check()
+                .with_context(|| format!("binaries.{binary}"))?;
         }
         Ok(())
     }
@@ -159,11 +213,11 @@ pub fn download(
     get: Download,
     token: &dyn Fn() -> Result<String>,
     release: &Release,
-    binary: &Binary,
+    file: &File,
 ) -> Result<Vec<u8>> {
-    let url = release.url(&binary.asset);
+    let url = release.url(&file.asset);
     if !release.private {
-        return checked(get(&url, &[])?, &url, &binary.sha256);
+        return checked(get(&url, &[])?, &url, &file.sha256);
     }
     let token = token()?;
     let (repo, version) = (&release.repo, &release.version);
@@ -173,10 +227,10 @@ pub fn download(
     let asset = tagged
         .assets
         .into_iter()
-        .find(|asset| asset.name == binary.asset)
-        .with_context(|| format!("{repo}'s release v{version} has no asset {}", binary.asset))?;
+        .find(|asset| asset.name == file.asset)
+        .with_context(|| format!("{repo}'s release v{version} has no asset {}", file.asset))?;
     let bytes = get(&asset.url, &github_headers(Some(&token), BYTES))?;
-    checked(bytes, &url, &binary.sha256)
+    checked(bytes, &url, &file.sha256)
 }
 
 pub fn is_system_toml(path: &Path) -> bool {
@@ -216,21 +270,43 @@ pub fn versions_only(before: &str, after: &str) -> Result<()> {
             .and_then(toml::Value::as_table_mut)
             .context("parsed above")?;
         table.insert("version".into(), was.version.clone().into());
-        for (binary, Binary { sha256, .. }) in &was.binaries {
+        for (binary, was_binary) in &was.binaries {
             let entry = table
                 .get_mut("binaries")
                 .and_then(|b| b.get_mut(binary.as_str()))
                 .and_then(toml::Value::as_table_mut)
                 .with_context(|| format!("it removes releases.{name}.binaries.{binary}"))?;
-            if let Some(new) = entry.get("sha256").and_then(toml::Value::as_str) {
-                check_sha256(new).with_context(|| format!("releases.{name}"))?;
+            match was_binary {
+                Binary::Single(file) => {
+                    restore_sha256(entry, &file.sha256)
+                        .with_context(|| format!("releases.{name}"))?;
+                }
+                Binary::PerArch(arches) => {
+                    for (arch, file) in arches {
+                        let arch_entry = entry
+                            .get_mut(arch.as_str())
+                            .and_then(toml::Value::as_table_mut)
+                            .with_context(|| {
+                                format!("it removes releases.{name}.binaries.{binary}.{arch}")
+                            })?;
+                        restore_sha256(arch_entry, &file.sha256)
+                            .with_context(|| format!("releases.{name}"))?;
+                    }
+                }
             }
-            entry.insert("sha256".into(), sha256.clone().into());
         }
     }
     if old != new {
         bail!("it changes system.toml beyond release versions and hashes");
     }
+    Ok(())
+}
+
+fn restore_sha256(entry: &mut toml::Table, was: &str) -> Result<()> {
+    if let Some(new) = entry.get("sha256").and_then(toml::Value::as_str) {
+        check_sha256(new)?;
+    }
+    entry.insert("sha256".into(), was.to_owned().into());
     Ok(())
 }
 

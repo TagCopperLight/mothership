@@ -22,6 +22,14 @@ binaries.snitch = { asset = "snitch-x86_64", sha256 = "…" }
 binaries.psst = { asset = "psst-x86_64", sha256 = "…" }
 ```
 
+When a layer or type serves more than one CPU architecture, a binary can map each architecture name (`x86_64`, `aarch64`, …) to its own asset and hash instead, and each machine takes the entry for its architecture:
+
+```toml
+[releases.bunker.binaries.bunker]
+x86_64 = { asset = "bunker-x86_64", sha256 = "…" }
+aarch64 = { asset = "bunker-aarch64", sha256 = "…" }
+```
+
 A private repo's release adds `private = true`, and apply downloads it with the fleet's credential for `github.com` ([SECRETS](SECRETS.md#credentials-for-private-sources)).
 
 `version` names the release of tag `v<version>`. Each binary goes to `/usr/local/bin/<name>`, owned by root and executable by everyone, from the release asset `asset`. `sha256` is the hash of that asset, as GitHub lists it for the release. The name `mothership` is refused, since mothership updates itself ([TRUST](TRUST.md#motherships-own-updates)). One block holds every binary of a repo, so they all move to a new version together.

@@ -11,9 +11,9 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -27,4 +27,22 @@ jobs:
         with:
           name: mothership-x86_64
           path: target/x86_64-unknown-linux-musl/release/mothership
+          if-no-files-found: error
+
+  build-aarch64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target aarch64-unknown-linux-musl
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mothership-aarch64
+          path: target/aarch64-unknown-linux-musl/release/mothership
           if-no-files-found: error

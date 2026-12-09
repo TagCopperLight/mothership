@@ -1,5 +1,5 @@
 use super::*;
-use crate::release::Binary;
+use crate::release::{Binary, File};
 use std::cell::RefCell;
 
 struct Machine {
@@ -70,10 +70,7 @@ fn releases(sha256: &str) -> BTreeMap<String, Release> {
             private: false,
             binaries: BTreeMap::from([(
                 "psst-relay".to_owned(),
-                Binary {
-                    asset: "psst-relay-x86_64".into(),
-                    sha256: sha256.to_owned(),
-                },
+                Binary::single("psst-relay-x86_64", sha256),
             )]),
         },
     )])
@@ -86,9 +83,9 @@ fn run_with(
     changes: &[&Change],
 ) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
     let releases = releases(&crate::util::hash::sha256(b"new"));
-    let get = |release: &Release, binary: &Binary| {
+    let get = |release: &Release, file: &File| {
         assert_eq!(
-            (release.version.as_str(), binary.asset.as_str()),
+            (release.version.as_str(), file.asset.as_str()),
             ("1.3.0", "psst-relay-x86_64")
         );
         Ok(b"new".to_vec())

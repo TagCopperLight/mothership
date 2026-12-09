@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     fleet::{LAYERS, SYSTEM_TOML, TYPES, git::Git},
-    release::{self, Asset, GITHUB_API, Get, Release},
+    release::{self, Asset, Binary, File, GITHUB_API, Get, Release},
     services::version::Version,
 };
 use anyhow::{Context, Result};
@@ -33,12 +33,40 @@ pub fn key(folder: &str, name: &str) -> String {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Hashes {
+    Single(String),
+    PerArch(BTreeMap<String, String>),
+}
+
+impl Hashes {
+    fn digest_parts(&self) -> Vec<&str> {
+        match self {
+            Self::Single(sha256) => vec![sha256.as_str()],
+            Self::PerArch(arches) => arches.values().map(String::as_str).collect(),
+        }
+    }
+
+    fn matches(&self, binary: &Binary) -> bool {
+        match (self, binary) {
+            (Self::Single(hash), Binary::Single(file)) => file.sha256 == *hash,
+            (Self::PerArch(hashes), Binary::PerArch(arches)) => {
+                hashes.len() == arches.len()
+                    && hashes
+                        .iter()
+                        .all(|(arch, hash)| arches.get(arch).is_some_and(|f| f.sha256 == *hash))
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Update {
     pub folder: String,
     pub name: String,
     pub from: String,
     pub to: String,
-    pub sha256: BTreeMap<String, String>,
+    pub sha256: BTreeMap<String, Hashes>,
 }
 
 pub fn watched(git: &Git, commit: &str, owner: Option<&str>) -> Result<Vec<Watched>> {
@@ -147,7 +175,11 @@ fn watch(
                 continue;
             }
         };
-        let digest = sha256.values().cloned().collect::<Vec<_>>().join(" ");
+        let digest = sha256
+            .values()
+            .flat_map(Hashes::digest_parts)
+            .collect::<Vec<_>>()
+            .join(" ");
         let ripe = plan::ripe(
             state,
             format!("{}@{version}", release.repo),
@@ -158,7 +190,7 @@ fn watch(
         if version == release.version
             && sha256
                 .iter()
-                .all(|(name, hash)| release.binaries[name].sha256 == *hash)
+                .all(|(name, hash)| hash.matches(&release.binaries[name]))
         {
             break;
         }
@@ -176,22 +208,35 @@ fn watch(
     Ok(())
 }
 
-fn hashes(release: &Release, assets: &[Asset]) -> Result<BTreeMap<String, String>> {
+fn asset_sha256(file: &File, assets: &[Asset]) -> Result<String> {
+    let asset = assets
+        .iter()
+        .find(|asset| asset.name == file.asset)
+        .with_context(|| format!("it has no asset {}", file.asset))?;
+    let sha256 = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .with_context(|| format!("GitHub lists no sha256 for {}", file.asset))?;
+    release::check_sha256(sha256)?;
+    Ok(sha256.to_owned())
+}
+
+fn hashes(release: &Release, assets: &[Asset]) -> Result<BTreeMap<String, Hashes>> {
     release
         .binaries
         .iter()
         .map(|(name, binary)| {
-            let asset = assets
-                .iter()
-                .find(|asset| asset.name == binary.asset)
-                .with_context(|| format!("it has no asset {}", binary.asset))?;
-            let sha256 = asset
-                .digest
-                .as_deref()
-                .and_then(|digest| digest.strip_prefix("sha256:"))
-                .with_context(|| format!("GitHub lists no sha256 for {}", binary.asset))?;
-            release::check_sha256(sha256)?;
-            Ok((name.clone(), sha256.to_owned()))
+            let entry = match binary {
+                Binary::Single(file) => Hashes::Single(asset_sha256(file, assets)?),
+                Binary::PerArch(arches) => Hashes::PerArch(
+                    arches
+                        .iter()
+                        .map(|(arch, file)| Ok((arch.clone(), asset_sha256(file, assets)?)))
+                        .collect::<Result<_>>()?,
+                ),
+            };
+            Ok((name.clone(), entry))
         })
         .collect()
 }
@@ -199,8 +244,17 @@ fn hashes(release: &Release, assets: &[Asset]) -> Result<BTreeMap<String, String
 pub fn write(doc: &mut toml_edit::DocumentMut, update: &Update) {
     let release = &mut doc["releases"][&update.name];
     release["version"] = toml_edit::value(update.to.as_str());
-    for (binary, sha256) in &update.sha256 {
-        release["binaries"][binary]["sha256"] = toml_edit::value(sha256.as_str());
+    for (binary, entry) in &update.sha256 {
+        match entry {
+            Hashes::Single(sha256) => {
+                release["binaries"][binary]["sha256"] = toml_edit::value(sha256.as_str());
+            }
+            Hashes::PerArch(arches) => {
+                for (arch, sha256) in arches {
+                    release["binaries"][binary][arch]["sha256"] = toml_edit::value(sha256.as_str());
+                }
+            }
+        }
     }
 }
 

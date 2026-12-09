@@ -27,8 +27,10 @@ jobs:
             exit 1
           fi
           gh run watch "$run" --exit-status
-          gh run download "$run" --name mothership-x86_64
+          gh run download "$run" --name mothership-x86_64 --dir x86_64
+          gh run download "$run" --name mothership-aarch64 --dir aarch64
       - run: |
-          mv mothership mothership-x86_64
-          sha256sum mothership-x86_64 > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" mothership-x86_64 SHA256SUMS --generate-notes
+          mv x86_64/mothership mothership-x86_64
+          mv aarch64/mothership mothership-aarch64
+          sha256sum mothership-x86_64 mothership-aarch64 > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" mothership-x86_64 mothership-aarch64 SHA256SUMS --generate-notes

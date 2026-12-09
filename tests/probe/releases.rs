@@ -14,13 +14,7 @@ fn watched(version: &str, mine: bool) -> Watched {
             repo: "me/psst".into(),
             version: version.into(),
             private: false,
-            binaries: BTreeMap::from([(
-                "psst".to_owned(),
-                Binary {
-                    asset: "psst-x86_64".into(),
-                    sha256: hex(1),
-                },
-            )]),
+            binaries: BTreeMap::from([("psst".to_owned(), Binary::single("psst-x86_64", hex(1)))]),
         },
         mine,
     }
@@ -65,7 +59,7 @@ fn the_newest_release_of_the_same_major_moves_the_pin() {
             name: "psst".into(),
             from: "1.2.0".into(),
             to: "1.3.0".into(),
-            sha256: BTreeMap::from([("psst".to_owned(), hex(3))]),
+            sha256: BTreeMap::from([("psst".to_owned(), Hashes::Single(hex(3)))]),
         }]
     );
     assert_eq!(state.notices.len(), 1);
@@ -99,7 +93,9 @@ fn a_public_release_waits_two_days() {
 fn a_current_pin_changes_nothing() {
     let mut state = State::default();
     let mut item = watched("1.3.0", true);
-    item.release.binaries.get_mut("psst").unwrap().sha256 = hex(3);
+    item.release
+        .binaries
+        .insert("psst".to_owned(), Binary::single("psst-x86_64", hex(3)));
     assert!(
         plan(&[item], &github, &mut state, 0, Round::Mine)
             .updates
@@ -111,7 +107,9 @@ fn a_current_pin_changes_nothing() {
 fn a_release_missing_an_asset_is_skipped_and_reported() {
     let mut state = State::default();
     let mut item = watched("1.2.0", true);
-    item.release.binaries.get_mut("psst").unwrap().asset = "gone".into();
+    item.release
+        .binaries
+        .insert("psst".to_owned(), Binary::single("gone", hex(1)));
     let found = plan(&[item], &github, &mut state, 0, Round::Mine);
     assert!(found.updates.is_empty());
     assert!(
@@ -135,13 +133,55 @@ fn write_keeps_the_rest_of_system_toml() {
             name: "psst".into(),
             from: "1.2.0".into(),
             to: "1.3.0".into(),
-            sha256: BTreeMap::from([("psst".to_owned(), hex(3))]),
+            sha256: BTreeMap::from([("psst".to_owned(), Hashes::Single(hex(3)))]),
         },
     );
     let after = doc.to_string();
     assert_eq!(
         after,
         text.replace("1.2.0", "1.3.0").replace(&hex(1), &hex(3))
+    );
+    release::versions_only(&text, &after).unwrap();
+}
+
+#[test]
+fn per_arch_binaries_update_every_architecture_together() {
+    let text = format!(
+        "[releases.psst]\nrepo = \"me/psst\"\nversion = \"1.2.0\"\n[releases.psst.binaries.psst]\nx86_64 = {{ asset = \"psst-x86_64\", sha256 = \"{}\" }}\naarch64 = {{ asset = \"psst-aarch64\", sha256 = \"{}\" }}\n",
+        hex(1),
+        hex(2),
+    );
+    let release = release::parse(&text).unwrap().remove("psst").unwrap();
+    let item = Watched {
+        folder: "layers/psst".into(),
+        name: "psst".into(),
+        release,
+        mine: true,
+    };
+    let get = |_: &str| {
+        let listed = serde_json::json!([{
+            "tag_name": "v1.3.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                { "name": "psst-x86_64", "url": "https://api.github.com/a/1", "digest": format!("sha256:{}", hex(3)) },
+                { "name": "psst-aarch64", "url": "https://api.github.com/a/2", "digest": format!("sha256:{}", hex(4)) },
+            ]
+        }]);
+        Ok(listed.to_string().into_bytes())
+    };
+    let mut state = State::default();
+    let found = plan(&[item], &get, &mut state, 0, Round::Mine);
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    assert_eq!(found.updates.len(), 1);
+    let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+    write(&mut doc, &found.updates[0]);
+    let after = doc.to_string();
+    assert_eq!(
+        after,
+        text.replace("1.2.0", "1.3.0")
+            .replace(&hex(1), &hex(3))
+            .replace(&hex(2), &hex(4))
     );
     release::versions_only(&text, &after).unwrap();
 }

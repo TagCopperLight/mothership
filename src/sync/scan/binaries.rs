@@ -8,7 +8,7 @@ use crate::{
     trust::update,
     util::{hash, walk},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{collections::HashSet, path::Path};
 
 const HANDMADE: &str = "the fleet can't rebuild a binary made by hand";
@@ -31,6 +31,9 @@ pub fn scan(fleet: &Fleet, ships: &Ships) -> Result<Vec<Item>> {
             continue;
         }
         for (binary, wanted) in &release.binaries {
+            let wanted = wanted
+                .here()
+                .with_context(|| format!("releases.{name}.binaries.{binary}"))?;
             let path = release::path(binary);
             let subject = path.display().to_string();
             let item = match hash::sha256_file(&path)? {

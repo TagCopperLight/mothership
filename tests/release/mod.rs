@@ -14,7 +14,10 @@ fn system(version: &str, sha256: &str, extra: &str) -> String {
 fn a_release_names_its_binaries_by_asset_and_hash() {
     let releases = parse(&system("1.2.0", &hex(1), "")).unwrap();
     let release = &releases["psst"];
-    assert_eq!(release.binaries["psst-relay"].asset, "psst-relay-x86_64");
+    assert_eq!(
+        release.binaries["psst-relay"].here().unwrap().asset,
+        "psst-relay-x86_64"
+    );
     assert_eq!(
         release.url("psst-relay-x86_64"),
         "https://github.com/me/psst/releases/download/v1.2.0/psst-relay-x86_64"
@@ -67,7 +70,12 @@ fn served(private: bool, sha256: &str) -> (Result<Vec<u8>>, Asked) {
         true => Ok("ghp_x".to_owned()),
         false => panic!("a public release opens no credential"),
     };
-    let bytes = download(&get, &token, release, &release.binaries["psst-relay"]);
+    let bytes = download(
+        &get,
+        &token,
+        release,
+        release.binaries["psst-relay"].here().unwrap(),
+    );
     (bytes, asked.into_inner())
 }
 
@@ -133,6 +141,33 @@ fn the_probe_may_move_only_versions_and_hashes() {
     ] {
         assert!(versions_only(&before, &after).is_err(), "{after}");
     }
+}
+
+#[test]
+fn a_release_may_list_a_binary_per_architecture() {
+    let text = format!(
+        "[releases.bunker]\nrepo = \"me/bunker\"\nversion = \"0.2.1\"\n[releases.bunker.binaries.bunker]\nx86_64 = {{ asset = \"bunker-x86_64\", sha256 = \"{}\" }}\naarch64 = {{ asset = \"bunker-aarch64\", sha256 = \"{}\" }}\n",
+        hex(1),
+        hex(2),
+    );
+    let releases = parse(&text).unwrap();
+    check(&releases).unwrap();
+    let binary = &releases["bunker"].binaries["bunker"];
+    assert_eq!(binary.for_arch("x86_64").unwrap().asset, "bunker-x86_64");
+    assert_eq!(binary.for_arch("aarch64").unwrap().asset, "bunker-aarch64");
+    assert!(binary.for_arch("riscv64").is_err());
+
+    let updated = text
+        .replace("0.2.1", "0.2.2")
+        .replace(&hex(1), &hex(3))
+        .replace(&hex(2), &hex(4));
+    versions_only(&text, &updated).unwrap();
+    assert!(versions_only(&text, &updated.replace("bunker-aarch64", "other")).is_err());
+    let dropped_arch = format!(
+        "[releases.bunker]\nrepo = \"me/bunker\"\nversion = \"0.2.2\"\n[releases.bunker.binaries.bunker]\nx86_64 = {{ asset = \"bunker-x86_64\", sha256 = \"{}\" }}\n",
+        hex(3),
+    );
+    assert!(versions_only(&text, &dropped_arch).is_err());
 }
 
 #[test]

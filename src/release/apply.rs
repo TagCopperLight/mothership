@@ -1,4 +1,4 @@
-use super::{Binary, Release, owner, state::Failed};
+use super::{File, Release, owner, state::Failed};
 use crate::{
     fleet::{
         Fleet, Member,
@@ -93,8 +93,8 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
     let releases = &fleet.system.releases;
     let mut failed = Failed::load()?;
     let token = || credentials::open(fleet, Host::GitHub);
-    let download = |release: &Release, binary: &Binary| {
-        super::download(&crate::util::http::download_with, &token, release, binary)
+    let download = |release: &Release, file: &File| {
+        super::download(&crate::util::http::download_with, &token, release, file)
     };
     let swapped = swap(releases, &services, changes, &download, &units, &mut failed)?;
     failed.save()?;
@@ -123,7 +123,7 @@ pub fn swap<'a>(
     releases: &'a BTreeMap<String, Release>,
     services: &[(Scope, &[String])],
     changes: &[&Change],
-    download: &dyn Fn(&Release, &Binary) -> Result<Vec<u8>>,
+    download: &dyn Fn(&Release, &File) -> Result<Vec<u8>>,
     units: &Units,
     failed: &mut Failed,
 ) -> Result<Swapped<'a>> {
@@ -136,8 +136,11 @@ pub fn swap<'a>(
                 let (name, release, binary) = owner(releases, path).with_context(|| {
                     format!("no release of the fleet installs {}", path.display())
                 })?;
+                let file = binary
+                    .here()
+                    .with_context(|| format!("releases.{name}.binaries.{}", path.display()))?;
                 touched.insert(name);
-                Some(download(release, binary)?)
+                Some(download(release, file)?)
             }
             Change::Delete(_) => None,
         };
