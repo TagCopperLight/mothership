@@ -169,6 +169,11 @@ impl Docker {
             .map(drop)
     }
 
+    pub fn prune_images(&self) -> Result<()> {
+        let args = ["image", "prune", "--all", "--force"];
+        cmd::output_within(self.command(&args), "docker", &args, RUN_LIMIT).map(drop)
+    }
+
     pub fn links(&self) -> Result<Vec<String>> {
         let out = self.query(&["network", "ls", "--format", "{{.Name}}"])?;
         Ok(String::from_utf8(out)?

@@ -39,7 +39,7 @@ Each service keeps its data in `/srv/<name>/`. Data already there, such as data 
 
 ## Apply and scan
 
-Apply stops and removes a dropped service but keeps `/srv/<name>/`, removes the `services` account with the last service, and leaves alone a service file edited on the machine. Scan reports unknown containers, edited files, images off their pin, link networks no link declares and `/srv` folders no service owns. Apply exits with an error while a service has a problem.
+Apply stops and removes a dropped service but keeps `/srv/<name>/`, removes the `services` account with the last service, and leaves alone a service file edited on the machine. After it starts, updates or removes a service, apply deletes the images no container uses, such as those an update or a rollback left behind. Scan reports unknown containers, edited files, images off their pin, link networks no link declares and `/srv` folders no service owns. Apply exits with an error while a service has a problem.
 
 ## Updates and rollbacks
 
