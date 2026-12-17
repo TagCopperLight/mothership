@@ -106,10 +106,7 @@ pub fn plan(
     now: u64,
     round: Round,
 ) -> Found<Update> {
-    let mut found = Found {
-        updates: Vec::new(),
-        failures: Vec::new(),
-    };
+    let mut found = Found::default();
     for item in watched.iter().filter(|item| round.covers(item.mine)) {
         if let Err(e) = watch(item, get, state, now, &mut found) {
             found
@@ -155,15 +152,18 @@ fn watch(
     let (newer, major) = plan::candidates(&current, versions.keys().cloned().collect());
     plan::note_major(
         state,
+        found,
         item.key(),
-        major.map(|version| {
+        current.major(),
+        major,
+        |version| {
             format!(
                 "{} {version} is out, and {} follows {}: move it by hand",
                 release.repo,
                 item.path(),
                 current.major()
             )
-        }),
+        },
     );
     for version in newer {
         let sha256 = match hashes(release, &versions[&version]) {

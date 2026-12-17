@@ -99,25 +99,51 @@ fn retries_up_to_three_times_with_a_cooldown() {
     assert_eq!(err.to_string(), "still down 3");
 }
 
+fn moved(service: &str, name: &str, from: &str, to: &str) -> Update {
+    let pin = |version: &str, n: &str| Pin {
+        version: version.into(),
+        digest: format!("sha256:{}", n.repeat(64)),
+    };
+    Update {
+        service: service.into(),
+        name: name.into(),
+        from: pin(from, "1"),
+        to: pin(to, "2"),
+    }
+}
+
 #[test]
 fn formats_updates_with_summary_and_body() {
-    let digest_refresh = Update {
-        service: "minipc-debian/gateway".into(),
-        name: "caddy".into(),
-        from: Pin {
-            version: "2.11.9".into(),
-            digest: format!("sha256:{}", "1".repeat(64)),
-        },
-        to: Pin {
-            version: "2.11.9".into(),
-            digest: format!("sha256:{}", "2".repeat(64)),
-        },
-    };
-    let text = format_updates(&[digest_refresh], &[], "46af0fe0eff0deadbeef");
+    let refresh = moved("minipc-debian/gateway", "caddy", "2.11.9", "2.11.9");
+    let text = format_updates(&[refresh], &[], &|_| false, "46af0fe0eff0deadbeef");
     assert_eq!(
         text,
-        "Refreshed minipc-debian/gateway caddy (2.11.9 digest)\n\n\
+        "New version: gateway 2.11.9 (new build)\n\n\
          Commit: 46af0fe0eff0\n\
          minipc-debian/gateway caddy: 2.11.9 (digest refreshed)"
+    );
+}
+
+#[test]
+fn an_update_title_names_the_image_only_when_a_service_has_several() {
+    let release = |folder: &str| releases::Update {
+        folder: folder.into(),
+        name: "psst".into(),
+        from: "1.0.0".into(),
+        to: "1.1.0".into(),
+        sha256: BTreeMap::new(),
+    };
+    let text = format_updates(
+        &[
+            moved("minipc/psst", "server", "1.0.0", "1.1.0"),
+            moved("minipc/immich", "server", "2.0.0", "2.1.0"),
+        ],
+        &[release("types/workstation"), release("types/minipc")],
+        &|service| service == "minipc/immich",
+        "46af0fe0eff0",
+    );
+    assert_eq!(
+        text.lines().next().unwrap(),
+        "New versions: psst 1.1.0, immich server 2.1.0"
     );
 }

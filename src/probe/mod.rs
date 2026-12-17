@@ -16,7 +16,7 @@ use crate::{
     trust::verify,
     util::file,
     util::http::{Curl, Http, Request},
-    util::log::{self, Level},
+    util::log::{self, Level, Source},
 };
 use anyhow::{Context, Result, bail};
 use plan::{Update, Watched};
@@ -174,7 +174,11 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
             .body)
     };
     let released = releases::plan(&watched_releases, &releases_get, state, now, round);
-    report_majors(&noticed, &state.notices);
+    report_majors(
+        &noticed,
+        &state.notices,
+        found.majors.iter().chain(&released.majors),
+    );
     let mut failures = found.failures;
     failures.extend(released.failures);
     if round == plan::Round::Everything
@@ -221,60 +225,72 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         &format!("{commit}:refs/heads/main"),
     ])?;
     log::info(&format!("Pushed {}", short(&commit)));
-    report_updates(&found.updates, &released.updates, &commit);
+    report_updates(&found.updates, &released.updates, &watched, &commit);
     failed()
 }
 
-fn report_majors(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) {
-    for (key, notice) in after {
-        if before.get(key) != Some(notice) {
-            log::topic(Level::Warn, &format!("probe/majors/{key}"), notice);
+fn report_majors<'a>(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    majors: impl Iterator<Item = (&'a String, &'a String)>,
+) {
+    for (key, title) in majors {
+        if let Some(notice) = after.get(key)
+            && before.get(key) != Some(notice)
+        {
+            let text = format!("{title}\n\n{notice}");
+            log::from(Source::Probe, Level::Warn, &plan::topic(key), &text);
         }
     }
     for key in before.keys().filter(|key| !after.contains_key(*key)) {
-        log::topic(
-            Level::Info,
-            &format!("probe/majors/{key}"),
-            &format!("{key} has no newer major to move to by hand"),
-        );
+        let topic = plan::topic(key);
+        log::from(Source::Probe, Level::Info, &topic, "On the latest major");
     }
 }
 
-fn report_updates(updates: &[Update], released: &[releases::Update], commit: &str) {
-    log::topic(
-        Level::Info,
-        "probe/updates",
-        &format_updates(updates, released, commit),
-    );
+fn report_updates(
+    updates: &[Update],
+    released: &[releases::Update],
+    watched: &[Watched],
+    commit: &str,
+) {
+    let several = |service: &str| watched.iter().filter(|w| w.service == service).count() > 1;
+    let text = format_updates(updates, released, &several, commit);
+    log::from(Source::Probe, Level::Info, "updates", &text);
 }
 
-fn format_updates(updates: &[Update], released: &[releases::Update], commit: &str) -> String {
-    let summary = match (updates, released) {
-        ([only], []) => match only.from.version == only.to.version {
-            true => format!(
-                "Refreshed {} {} ({} digest)",
-                only.service, only.name, only.to.version
-            ),
-            false => format!(
-                "Updated {} {} ({} → {})",
-                only.service, only.name, only.from.version, only.to.version
-            ),
-        },
-        ([], [only]) => match only.from == only.to {
-            true => format!("Refreshed {} release ({} hashes)", only.name, only.to),
-            false => format!(
-                "Updated {} release ({} → {})",
-                only.name, only.from, only.to
-            ),
-        },
-        _ => {
-            let counts: Vec<String> = [(updates.len(), "image"), (released.len(), "release")]
-                .into_iter()
-                .filter(|(n, _)| *n > 0)
-                .map(|(n, what)| crate::util::style::count(n, what))
-                .collect();
-            format!("Updated {}", counts.join(" and "))
+fn format_updates(
+    updates: &[Update],
+    released: &[releases::Update],
+    several: &dyn Fn(&str) -> bool,
+    commit: &str,
+) -> String {
+    let images = updates.iter().map(|u| {
+        let name = match several(&u.service) {
+            true => format!("{} {}", plan::last(&u.service), u.name),
+            false => plan::last(&u.service).to_owned(),
+        };
+        (name, &u.to.version, u.from.version == u.to.version)
+    });
+    let binaries = released
+        .iter()
+        .map(|u| (u.name.clone(), &u.to, u.from == u.to));
+    let mut seen = Vec::new();
+    let mut named = Vec::new();
+    for (name, version, rebuilt) in images.chain(binaries) {
+        if seen.contains(&(name.clone(), version)) {
+            continue;
         }
+        let build = match rebuilt {
+            true => " (new build)",
+            false => "",
+        };
+        named.push(format!("{name} {version}{build}"));
+        seen.push((name, version));
+    }
+    let summary = match named.len() {
+        1 => format!("New version: {}", named[0]),
+        _ => format!("New versions: {}", named.join(", ")),
     };
     let mut lines = vec![format!("Commit: {}", short(commit))];
     for u in updates {

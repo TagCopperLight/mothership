@@ -110,7 +110,15 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
         .collect();
     let wanted = |name: &str| !busy.contains(&name) && (set_up || bind.contains(&name));
     if mode == Mode::Full {
-        failed.extend(start::services(&docker, &places, &state, None, &wanted));
+        let started = start::services(&docker, &places, &state, None, &wanted);
+        for name in started
+            .names
+            .iter()
+            .filter(|name| bind.contains(&name.as_str()))
+        {
+            deploy::started(name);
+        }
+        failed.extend(started.failed);
     }
     let mut deploys: Vec<&str> = Vec::new();
     let mut overwrite: Vec<(&str, PathBuf)> = Vec::new();

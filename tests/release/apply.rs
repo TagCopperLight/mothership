@@ -79,7 +79,7 @@ fn releases(sha256: &str) -> BTreeMap<String, Release> {
 fn run_with(
     machine: &Machine,
     services: &[(Scope, &[String])],
-    failed: &mut Failed,
+    failed: &mut State,
     changes: &[&Change],
 ) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
     let releases = releases(&crate::util::hash::sha256(b"new"));
@@ -112,7 +112,7 @@ fn run_with(
 
 fn run(
     machine: &Machine,
-    failed: &mut Failed,
+    failed: &mut State,
     changes: &[&Change],
 ) -> Result<(Vec<String>, Option<String>)> {
     let system = ["psst-relay.service".to_owned(), "sshd.service".to_owned()];
@@ -124,7 +124,7 @@ fn run(
 fn a_new_binary_restarts_only_the_running_units_that_run_it() {
     let machine = Machine::new(&[("active", 0)]);
     fs::write(machine.path(), b"old").unwrap();
-    let mut failed = Failed::default();
+    let mut failed = State::default();
     let swapped = run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
     assert_eq!(swapped, (vec!["psst".to_owned()], None));
     assert_eq!(fs::read(machine.path()).unwrap(), b"new");
@@ -146,7 +146,7 @@ fn a_unit_that_fails_after_the_update_gets_the_old_binary_back() {
     ] {
         let machine = Machine::new(&states);
         fs::write(machine.path(), b"old").unwrap();
-        let mut failed = Failed::default();
+        let mut failed = State::default();
         let (names, failure) =
             run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
         assert_eq!(names, ["psst"]);
@@ -163,7 +163,7 @@ fn a_unit_that_fails_after_the_update_gets_the_old_binary_back() {
 #[test]
 fn a_first_install_restarts_nothing_stopped() {
     let machine = Machine::new(&[("inactive", 0)]);
-    let mut failed = Failed::default();
+    let mut failed = State::default();
     run(&machine, &mut failed, &[&Change::Write(machine.path())]).unwrap();
     assert_eq!(fs::read(machine.path()).unwrap(), b"new");
     assert!(machine.restarted.borrow().is_empty());
@@ -174,7 +174,7 @@ fn a_dropped_binary_restarts_nothing() {
     let machine = Machine::new(&[("active", 0)]);
     fs::write(machine.path(), b"old").unwrap();
     let changes = [&Change::Delete(machine.path())];
-    run(&machine, &mut Failed::default(), &changes).unwrap();
+    run(&machine, &mut State::default(), &changes).unwrap();
     assert!(!machine.path().exists());
     assert!(machine.restarted.borrow().is_empty());
 }
@@ -195,7 +195,7 @@ fn a_new_binary_restarts_running_user_units_and_lists_their_user() {
         (Scope::User("bob".into()), user.as_slice()),
         (Scope::User("carol".into()), user.as_slice()),
     ];
-    let mut failed = Failed::default();
+    let mut failed = State::default();
     let (names, restarted, failure) = run_with(
         &machine,
         &services,
@@ -234,7 +234,7 @@ fn a_user_unit_that_fails_after_the_update_rolls_back_all_units() {
             (Scope::System, system.as_slice()),
             (Scope::User("alice".into()), user.as_slice()),
         ];
-        let mut failed = Failed::default();
+        let mut failed = State::default();
         let (names, _, failure) = run_with(
             &machine,
             &services,
@@ -259,4 +259,23 @@ fn a_user_unit_that_fails_after_the_update_rolls_back_all_units() {
             &releases(&crate::util::hash::sha256(b"new"))["psst"]
         ));
     }
+}
+
+#[test]
+fn a_program_title_says_what_moved_from_the_version_it_ran() {
+    assert_eq!(
+        said(None, "1.3.0", None),
+        (Level::Info, "Installed 1.3.0".to_owned())
+    );
+    assert_eq!(
+        said(Some("1.2.0"), "1.3.0", None),
+        (Level::Info, "Updated 1.2.0 → 1.3.0".to_owned())
+    );
+    assert_eq!(
+        said(Some("1.2.0"), "1.3.0", Some("psst.service stopped")),
+        (
+            Level::Warn,
+            "Update to 1.3.0 failed and rolled back: psst.service stopped".to_owned()
+        )
+    );
 }

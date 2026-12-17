@@ -1,7 +1,7 @@
 use super::Ships;
 use crate::{
     fleet::Fleet,
-    release::{self, BIN, apply::Change as Binary, state::Failed},
+    release::{self, BIN, apply::Change as Binary, state::State},
     sync::item::{Change, Item, Section},
     sync::kind::Kind,
     sync::revert::Machine,
@@ -15,7 +15,7 @@ const HANDMADE: &str = "the fleet can't rebuild a binary made by hand";
 const DELETED: &str = "drop it from the release in system.toml by hand";
 
 pub fn scan(fleet: &Fleet, ships: &Ships) -> Result<Vec<Item>> {
-    let failed = Failed::load()?;
+    let failed = State::load()?;
     let mut items = Vec::new();
     let mut tracked = HashSet::new();
     for (name, release) in &fleet.system.releases {

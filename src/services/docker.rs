@@ -32,7 +32,30 @@ pub struct Project<'a> {
 #[derive(Debug, PartialEq)]
 pub enum Health {
     Healthy,
-    Unhealthy(String),
+    Unhealthy(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub said: String,
+    pub full: String,
+}
+
+impl Failure {
+    pub fn plain(text: impl Into<String>) -> Failure {
+        let text = text.into();
+        Failure {
+            said: text.clone(),
+            full: text,
+        }
+    }
+
+    pub fn compose(error: &anyhow::Error) -> Failure {
+        Failure {
+            said: "docker compose couldn't start it".to_owned(),
+            full: format!("{error:#}"),
+        }
+    }
 }
 
 pub trait Engine {
@@ -97,6 +120,10 @@ impl Container {
 
     pub fn shown(&self) -> &str {
         self.name.trim_start_matches('/')
+    }
+
+    fn role(&self) -> &str {
+        self.label(SERVICE_LABEL).unwrap_or(self.shown())
     }
 }
 
@@ -321,10 +348,10 @@ impl Engine for Docker {
             }
             if start.elapsed() > HEALTH_LIMIT {
                 let after = format!("not healthy after {} minutes", HEALTH_LIMIT.as_secs() / 60);
-                return Ok(Health::Unhealthy(match failing {
+                return Ok(Health::Unhealthy(Failure::plain(match failing {
                     Some(why) => format!("{after}: {why}"),
                     None => after,
-                }));
+                })));
             }
             thread::sleep(HEALTH_POLL);
         }
@@ -465,23 +492,32 @@ fn with_parts<'a>(data: &'a Path, snapshot: &'a Path, parts: &'a [PathBuf]) -> V
         .collect()
 }
 
-fn sick(containers: &[Container], restarts_at_start: &BTreeMap<String, i64>) -> Option<String> {
+fn sick(containers: &[Container], restarts_at_start: &BTreeMap<String, i64>) -> Option<Failure> {
     containers.iter().find_map(|c| {
         let health = c.state.health.as_ref().map(|h| h.status.as_str());
         let restarted = restarts_at_start
             .get(&c.id)
             .is_some_and(|&n| c.restart_count > n);
-        match (c.state.status.as_str(), health) {
-            (_, Some("unhealthy")) => Some(format!("{} reports unhealthy", c.shown())),
-            ("restarting", _) => Some(format!("{} keeps restarting", c.shown())),
-            _ if restarted => Some(format!("{} crashed and restarted", c.shown())),
-            ("exited" | "dead", _) if c.state.exit_code != 0 => Some(format!(
-                "{} stopped with code {}",
-                c.shown(),
-                c.state.exit_code
-            )),
-            _ => None,
-        }
+        let (now, then) = match (c.state.status.as_str(), health) {
+            (_, Some("unhealthy")) => (
+                "reports unhealthy".to_owned(),
+                "reported unhealthy".to_owned(),
+            ),
+            ("restarting", _) => ("keeps restarting".to_owned(), "kept restarting".to_owned()),
+            _ if restarted => {
+                let said = "crashed and restarted".to_owned();
+                (said.clone(), said)
+            }
+            ("exited" | "dead", _) if c.state.exit_code != 0 => {
+                let said = format!("stopped with code {}", c.state.exit_code);
+                (said.clone(), said)
+            }
+            _ => return None,
+        };
+        Some(Failure {
+            said: format!("{} {then}", c.role()),
+            full: format!("{} {now}", c.shown()),
+        })
     })
 }
 

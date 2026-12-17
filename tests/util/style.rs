@@ -42,3 +42,17 @@ fn wide_characters_count_twice() {
     assert!(rows.iter().all(|row| visible(row) <= 7), "{rows:?}");
     assert_eq!(rows.concat(), "~/汉字汉字汉字");
 }
+
+#[test]
+fn a_list_joins_its_last_item_with_and() {
+    assert_eq!(list::<&str>(&[]), "");
+    assert_eq!(list(&["a"]), "a");
+    assert_eq!(list(&["a", "b"]), "a and b");
+    assert_eq!(list(&["a", "b", "c"]), "a, b and c");
+}
+
+#[test]
+fn capitalizing_raises_only_the_first_letter() {
+    assert_eq!(capitalize("changed tag's files"), "Changed tag's files");
+    assert_eq!(capitalize(""), "");
+}

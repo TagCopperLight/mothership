@@ -1,15 +1,36 @@
 use crate::{
     fleet::Fleet,
-    sync::revert::{Done, Owned, What},
+    sync::revert::{Done, Noun, Owned, What},
     util::log::{self, Level},
+    util::style,
 };
 
-const TOPIC: &str = "apply";
+const TOPIC: &str = "mothership";
 
 enum Group {
     Names(Vec<String>),
-    Count(&'static str, usize),
+    Count(Noun, usize, Option<String>),
+    Own(&'static str),
     Whole,
+}
+
+impl Group {
+    fn said(&self, owner: Option<&str>) -> String {
+        match (self, owner) {
+            (Group::Names(names), None) => style::list(names),
+            (Group::Names(names), Some(user)) => format!("{} for {user}", style::list(names)),
+            (Group::Count(noun, count, _), Some(user)) => {
+                format!("{count} of {user}'s {}", noun.many())
+            }
+            (Group::Count(_, 1, Some(detail)), None) => detail.clone(),
+            (Group::Count(noun, 1, None), None) => format!("1 {}", noun.one()),
+            (Group::Count(noun, count, _), None) => format!("{count} {}", noun.many()),
+            (Group::Own(noun), Some(user)) => format!("{user}'s {noun}"),
+            (Group::Own(noun), None) => format!("the {noun}"),
+            (Group::Whole, Some(user)) => format!("for {user}"),
+            (Group::Whole, None) => String::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -38,7 +59,7 @@ impl Applied {
         if let Some(detail) = &done.detail {
             let entry = match &owner {
                 Some(user) => format!("{user}: {} {detail}", done.verb),
-                None => format!("{} {detail}", capitalize(done.verb)),
+                None => style::capitalize(&format!("{} {detail}", done.verb)),
             };
             self.details.push(entry);
         }
@@ -48,7 +69,8 @@ impl Applied {
             }
             match (group, &done.what) {
                 (Group::Names(names), What::Named(name)) => names.push(name.clone()),
-                (Group::Count(noun, count), What::Counted(new)) if noun == new => *count += 1,
+                (Group::Count(noun, count, _), What::Counted(new)) if noun == new => *count += 1,
+                (Group::Own(noun), What::Own(new)) if noun == new => {}
                 (Group::Whole, What::Whole) => {}
                 _ => continue,
             }
@@ -56,41 +78,40 @@ impl Applied {
         }
         let group = match done.what {
             What::Named(name) => Group::Names(vec![name]),
-            What::Counted(noun) => Group::Count(noun, 1),
+            What::Counted(noun) => Group::Count(noun, 1, done.detail),
+            What::Own(noun) => Group::Own(noun),
             What::Whole => Group::Whole,
         };
         self.groups.push((owner, done.verb, group));
     }
 
     pub fn line(&self) -> Option<String> {
-        let machine = self
+        let update = self
             .updated
             .iter()
-            .map(|v| format!("updated mothership to {v}"));
-        let mut sections: Vec<(Option<&str>, Vec<String>)> = vec![(None, machine.collect())];
-        for (owner, verb, group) in &self.groups {
-            let part = match group {
-                Group::Names(names) => format!("{verb} {}", names.join(", ")),
-                Group::Count(noun, 1) => format!("{verb} 1 {noun}"),
-                Group::Count(noun, count) => format!("{verb} {count} {noun}s"),
-                Group::Whole => verb.to_string(),
-            };
-            let owner = owner.as_deref();
-            match sections.iter_mut().find(|(o, _)| *o == owner) {
-                Some((_, parts)) => parts.push(part),
-                None => sections.push((owner, vec![part])),
+            .map(|version| ("updated", format!("mothership to {version}")));
+        let done = self
+            .groups
+            .iter()
+            .map(|(owner, verb, group)| (*verb, group.said(owner.as_deref())));
+        let mut verbs: Vec<(&str, Vec<String>)> = Vec::new();
+        for (verb, thing) in update.chain(done) {
+            match verbs.iter_mut().find(|(v, _)| *v == verb) {
+                Some((_, things)) => things.push(thing),
+                None => verbs.push((verb, vec![thing])),
             }
         }
-        let line = sections
-            .iter()
-            .filter(|(_, parts)| !parts.is_empty())
-            .map(|(owner, parts)| match owner {
-                None => capitalize(&parts.join("; ")),
-                Some(user) => format!("For {user}: {}", parts.join("; ")),
+        let parts: Vec<String> = verbs
+            .into_iter()
+            .map(|(verb, things)| {
+                let things: Vec<String> = things.into_iter().filter(|t| !t.is_empty()).collect();
+                match things.is_empty() {
+                    true => verb.to_owned(),
+                    false => format!("{verb} {}", style::list(&things)),
+                }
             })
-            .collect::<Vec<_>>()
-            .join(". ");
-        (!line.is_empty()).then_some(line)
+            .collect();
+        (!parts.is_empty()).then(|| style::capitalize(&style::list(&parts)))
     }
 
     pub fn message(&self) -> Option<String> {
@@ -107,14 +128,6 @@ impl Applied {
             log::journal(Level::Info, TOPIC, &message);
         }
     }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -282,10 +282,13 @@ fn an_update_snapshots_the_data_and_a_failed_one_rolls_back_for_good() {
     engine
         .health
         .borrow_mut()
-        .push_back(Health::Unhealthy("app reports unhealthy".into()));
+        .push_back(Health::Unhealthy(Failure::plain("app reports unhealthy")));
     let broken = world.pin("1.0.2", A);
     let (third, outcome) = world.deploy(&engine, &broken, Some(&second));
-    assert_eq!(outcome, Outcome::RolledBack("app reports unhealthy".into()));
+    assert_eq!(
+        outcome,
+        Outcome::RolledBack(Failure::plain("app reports unhealthy"))
+    );
     assert_eq!(
         engine.calls(),
         [
@@ -323,7 +326,9 @@ fn each_version_is_watched_with_its_own_health_check() {
     engine
         .health
         .borrow_mut()
-        .push_back(Health::Unhealthy("app fails its health check".into()));
+        .push_back(Health::Unhealthy(Failure::plain(
+            "app fails its health check",
+        )));
     let new = world.pin_with("1.0.1", B, "health = [\"pg_isready\"]\n");
     let (_, outcome) = world.deploy(&engine, &new, Some(&first));
     assert!(matches!(outcome, Outcome::RolledBack(_)));
@@ -350,9 +355,12 @@ fn a_rollback_hands_the_old_version_its_own_secrets() {
     engine
         .health
         .borrow_mut()
-        .push_back(Health::Unhealthy("app reports unhealthy".into()));
+        .push_back(Health::Unhealthy(Failure::plain("app reports unhealthy")));
     let (_, outcome) = world.deploy(&engine, &world.pin("1.0.1", B), Some(&first));
-    assert_eq!(outcome, Outcome::RolledBack("app reports unhealthy".into()));
+    assert_eq!(
+        outcome,
+        Outcome::RolledBack(Failure::plain("app reports unhealthy"))
+    );
     let old = vec![("SECRET_DB_PASSWORD".to_owned(), "old".to_owned())];
     assert_eq!(engine.envs.take(), [Vec::new(), old]);
 }
@@ -379,7 +387,7 @@ fn an_update_snapshots_the_parts_either_version_names() {
     engine
         .health
         .borrow_mut()
-        .push_back(Health::Unhealthy("app reports unhealthy".into()));
+        .push_back(Health::Unhealthy(Failure::plain("app reports unhealthy")));
     world.deploy(
         &engine,
         &snapshotting(&world, "\"db\"", "1.0.2"),
@@ -408,7 +416,7 @@ fn an_update_that_didn_t_finish_rolls_back_from_what_it_kept() {
     engine
         .health
         .borrow_mut()
-        .push_back(Health::Unhealthy("app reports unhealthy".into()));
+        .push_back(Health::Unhealthy(Failure::plain("app reports unhealthy")));
     let broken = world.pin("1.0.1", B);
     assert!(world.attempt(&engine, &broken, Some(&first)).is_err());
     let unfinished = world.saved.clone().unwrap();
@@ -422,7 +430,7 @@ fn an_update_that_didn_t_finish_rolls_back_from_what_it_kept() {
     let (entry, outcome) = world.deploy(&engine, &broken, Some(&unfinished));
     assert_eq!(
         outcome,
-        Outcome::RolledBack("its last update didn't finish".into())
+        Outcome::RolledBack(Failure::plain("its last update didn't finish"))
     );
     assert_eq!(
         engine.calls(),
@@ -509,7 +517,10 @@ fn a_snapshot_that_fails_puts_the_old_version_back_without_touching_the_data() {
     let (first, _) = world.deploy(&engine, &world.pin("1.0.0", A), None);
     engine.calls();
     let (second, outcome) = world.deploy(&engine, &world.pin("1.0.1", B), Some(&first));
-    assert_eq!(outcome, Outcome::RolledBack("the disk is full".into()));
+    assert_eq!(
+        outcome,
+        Outcome::RolledBack(Failure::plain("the disk is full"))
+    );
     assert_eq!(
         engine.calls(),
         [
@@ -587,9 +598,9 @@ fn a_service_facing_an_interface_follows_its_addresses_and_waits_without_one() {
     state.services.insert("app".into(), entry.clone());
     let start = |world: &World, facing: Option<&str>| {
         engine.calls();
-        let failed =
+        let started =
             crate::services::start::services(&engine, &world.places, &state, facing, &|_| true);
-        assert!(failed.is_empty(), "{failed:?}");
+        assert!(started.failed.is_empty(), "{:?}", started.failed);
         engine.calls()
     };
     assert_eq!(start(&world, None), ["start"]);
@@ -683,8 +694,9 @@ fn a_link_puts_the_reached_container_and_its_caller_container_on_one_network() {
 
     let mut state = crate::services::state::State::default();
     state.services.insert("app".into(), entry);
-    let failed = crate::services::start::services(&engine, &world.places, &state, None, &|_| true);
-    assert!(failed.is_empty(), "{failed:?}");
+    let started = crate::services::start::services(&engine, &world.places, &state, None, &|_| true);
+    assert!(started.failed.is_empty(), "{:?}", started.failed);
+    assert_eq!(started.names, ["app"]);
     assert_eq!(engine.calls(), [format!("link {network}"), "start".into()]);
 }
 
@@ -759,4 +771,77 @@ fn prepare_only_stages_files_data_and_images_without_starting() {
     assert!(world.places.project("app").join(COMPOSE).is_file());
     assert!(world.places.project("app").join(OVERRIDE).is_file());
     assert!(world.places.data("app").is_dir());
+}
+
+fn running(images: &[(&str, &str, &str)]) -> Deployed {
+    Deployed {
+        running: images
+            .iter()
+            .map(|(image, version, digest)| {
+                let pin = Pin {
+                    version: (*version).into(),
+                    digest: (*digest).into(),
+                };
+                ((*image).to_owned(), pin)
+            })
+            .collect(),
+        ..Deployed::default()
+    }
+}
+
+fn title(outcome: &Outcome, before: Option<&Deployed>, after: &Deployed) -> String {
+    report_text(outcome, before, after)
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_service_title_says_what_moved_without_naming_the_service() {
+    let one = running(&[("app", "1.0.0", A)]);
+    let moved = running(&[("app", "1.0.1", B)]);
+    let rebuilt = running(&[("app", "1.0.0", B)]);
+    assert_eq!(title(&Outcome::Started, None, &one), "Installed 1.0.0");
+    assert_eq!(
+        title(&Outcome::Updated, Some(&one), &moved),
+        "Updated 1.0.0 → 1.0.1"
+    );
+    assert_eq!(
+        title(&Outcome::Updated, Some(&one), &rebuilt),
+        "Refreshed app 1.0.0 (new build, same version)"
+    );
+    assert_eq!(
+        title(&Outcome::Updated, Some(&one), &one),
+        "Applied new settings"
+    );
+    let two = running(&[("app", "1.0.0", A), ("db", "16", A)]);
+    let both = running(&[("app", "1.0.1", B), ("db", "16", A)]);
+    assert_eq!(
+        title(&Outcome::Updated, Some(&two), &both),
+        "Updated app 1.0.0 → 1.0.1"
+    );
+}
+
+#[test]
+fn a_failed_start_puts_the_full_reason_in_the_body() {
+    let one = running(&[("app", "1.0.0", A)]);
+    let failure = Failure::compose(&anyhow::anyhow!("docker compose up failed"));
+    let text = report_text(&Outcome::RolledBack(failure), Some(&one), &one);
+    assert_eq!(
+        text.lines().take(3).collect::<Vec<_>>(),
+        [
+            "Update failed and rolled back: docker compose couldn't start it",
+            "",
+            "docker compose up failed"
+        ]
+    );
+    let crashed = Failure {
+        said: "server crashed and restarted".into(),
+        full: "app-server-1 crashed and restarted".into(),
+    };
+    assert_eq!(
+        title(&Outcome::Unhealthy(crashed), None, &one),
+        "Started, but server crashed and restarted"
+    );
 }
