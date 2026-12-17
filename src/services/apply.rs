@@ -143,6 +143,7 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
     }
     deploys.sort();
     deploys.dedup();
+    let replaced = !deploys.is_empty() || actions.iter().any(|a| matches!(a, Action::Remove(_)));
     for name in deploys {
         let service = super::find(&fleet.services, name)?;
         let rendered = service.render(fleet.root_keys())?;
@@ -160,6 +161,12 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
         };
         if let Err(e) = outcome {
             failed.push(format!("{name}: {e:#}"));
+        }
+    }
+    if mode == Mode::Full && replaced && state.services.values().all(|e| e.update.is_none()) {
+        style::step("Removing images no container uses");
+        if let Err(e) = docker.prune_images() {
+            failed.push(format!("removing unused images: {e:#}"));
         }
     }
     if !failed.is_empty() {

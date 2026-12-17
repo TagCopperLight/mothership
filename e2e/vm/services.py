@@ -566,6 +566,11 @@ sudo ip link set {STAND_IN} up
     expect(vm.run("sudo journalctl -u mothership-probe --no-pager"), "Pushed")
     expect(apply(), "Updated app")
     assert data("app", "version") == "1.0.3"
+    digests = vm.run(f"{AS_SERVICES} images --quiet | xargs {AS_SERVICES} image inspect "
+                     "--format '{{.RepoDigests}}'").stdout
+    assert registry.digest("1.0.3") in digests, digests
+    assert registry.digest("1.0.1") not in digests, "apply removes the image an update replaced"
+    assert registry.digest("1.0.2") not in digests, "apply removes the image a rollback left behind"
     log = vm.run(f"git -C {FLEET} log -1 --format='%an %s'").stdout
     assert log.startswith("minipc/probe Update 1 image"), log
 
