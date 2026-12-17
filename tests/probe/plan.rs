@@ -87,6 +87,10 @@ fn a_public_release_waits_two_days_and_a_new_major_is_only_noticed() {
         state.notices.values().collect::<Vec<_>>(),
         ["ghcr.io/me/db 17.0 is out, and server/db follows 16: move it by hand"]
     );
+    assert_eq!(
+        found.majors.values().collect::<Vec<_>>(),
+        ["Major 17 is out, still on 16: move it by hand"]
+    );
     state.seen.get_mut("ghcr.io/me/db:16.6").unwrap().since = 1000 + PUBLIC_WAIT;
     let found = plan(
         &[watched("16.4", None)],
@@ -234,4 +238,16 @@ fn a_tag_the_check_refuses_leaves_the_older_ones_open() {
     );
     assert_eq!(found.updates[0].to.version, "1.1");
     assert_eq!(found.failures.len(), 1, "{:?}", found.failures);
+}
+
+#[test]
+fn a_major_topic_names_the_service_and_image_or_the_release() {
+    assert_eq!(
+        topic(&key("minipc/immich", "database")),
+        "majors/immich-database"
+    );
+    assert_eq!(
+        topic(&super::super::releases::key("types/workstation", "psst")),
+        "majors/psst"
+    );
 }

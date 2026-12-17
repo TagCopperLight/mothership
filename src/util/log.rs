@@ -1,8 +1,28 @@
 use std::{io, os::unix::net::UnixDatagram, path::Path, sync::OnceLock};
 
 const SOCKET: &str = "/run/systemd/journal/socket";
-const IDENTIFIER: &str = "mothership";
 const TOPIC: &str = "MOTHERSHIP_TOPIC";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Mothership,
+    Probe,
+}
+
+impl Source {
+    fn identifier(self) -> &'static str {
+        match self {
+            Source::Mothership => "mothership",
+            Source::Probe => "mothership-probe",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Topic<'a> {
+    source: Source,
+    key: &'a str,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
@@ -33,23 +53,32 @@ pub fn info(text: &str) {
     write(Level::Info, None, text);
 }
 
-pub fn topic(level: Level, topic: &str, text: &str) {
-    write(level, Some(topic), text);
+pub fn topic(level: Level, key: &str, text: &str) {
+    from(Source::Mothership, level, key, text);
 }
 
-pub fn journal(level: Level, topic: &str, text: &str) {
+pub fn from(source: Source, level: Level, key: &str, text: &str) {
+    write(level, Some(Topic { source, key }), text);
+}
+
+pub fn journal(level: Level, key: &str, text: &str) {
     if to_journal() || Path::new(SOCKET).exists() {
+        let topic = Topic {
+            source: Source::Mothership,
+            key,
+        };
         journal_or_warn(level, Some(topic), text);
     }
 }
 
-fn write(level: Level, topic: Option<&str>, text: &str) {
+fn write(level: Level, topic: Option<Topic>, text: &str) {
     let under_systemd = to_journal();
     if !under_systemd {
+        let shown = shown(topic, text);
         match level {
-            Level::Error => eprintln!("Error: {text}"),
-            Level::Warn => println!("{text}"),
-            Level::Info => println!("{}", text.lines().next().unwrap_or(text)),
+            Level::Error => eprintln!("Error: {shown}"),
+            Level::Warn => println!("{shown}"),
+            Level::Info => println!("{}", shown.lines().next().unwrap_or(&shown)),
         }
     }
     if !under_systemd && (topic.is_none() || !Path::new(SOCKET).exists()) {
@@ -58,7 +87,14 @@ fn write(level: Level, topic: Option<&str>, text: &str) {
     journal_or_warn(level, topic, text);
 }
 
-fn journal_or_warn(level: Level, topic: Option<&str>, text: &str) {
+fn shown(topic: Option<Topic>, text: &str) -> String {
+    match topic {
+        Some(topic) => format!("{}: {text}", topic.key),
+        None => text.to_owned(),
+    }
+}
+
+fn journal_or_warn(level: Level, topic: Option<Topic>, text: &str) {
     if let Err(e) = send(&entry(level, topic, text)) {
         eprintln!("mothership couldn't write to the journal ({e}): {text}");
     }
@@ -84,13 +120,14 @@ fn to_journal() -> bool {
     })
 }
 
-fn entry(level: Level, topic: Option<&str>, text: &str) -> Vec<u8> {
+fn entry(level: Level, topic: Option<Topic>, text: &str) -> Vec<u8> {
+    let source = topic.map_or(Source::Mothership, |topic| topic.source);
     let mut entry = Vec::new();
     field(&mut entry, "PRIORITY", &level.priority().to_string());
-    field(&mut entry, "SYSLOG_IDENTIFIER", IDENTIFIER);
+    field(&mut entry, "SYSLOG_IDENTIFIER", source.identifier());
     field(&mut entry, "MESSAGE", text);
     if let Some(topic) = topic {
-        field(&mut entry, TOPIC, topic);
+        field(&mut entry, TOPIC, topic.key);
     }
     entry
 }

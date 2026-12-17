@@ -1,6 +1,7 @@
 use super::state::{Seen, State};
 use crate::services::{Image, Pin, registry::Client, version::Version};
 use anyhow::Result;
+use std::collections::BTreeMap;
 
 pub const PUBLIC_WAIT: u64 = 2 * 24 * 60 * 60;
 pub const PUBLIC_EVERY: u64 = 60 * 60;
@@ -26,6 +27,18 @@ impl Watched {
 
 pub fn key(service: &str, name: &str) -> String {
     format!("{service} {name}")
+}
+
+pub fn last(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+pub fn topic(key: &str) -> String {
+    match key.split_once(' ') {
+        Some(("release", release)) => format!("majors/{}", last(release)),
+        Some((service, image)) => format!("majors/{}-{image}", last(service)),
+        None => format!("majors/{key}"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,7 +70,18 @@ pub struct Update {
 
 pub struct Found<U = Update> {
     pub updates: Vec<U>,
+    pub majors: BTreeMap<String, String>,
     pub failures: Vec<String>,
+}
+
+impl<U> Default for Found<U> {
+    fn default() -> Self {
+        Found {
+            updates: Vec::new(),
+            majors: BTreeMap::new(),
+            failures: Vec::new(),
+        }
+    }
 }
 
 pub fn plan(
@@ -68,10 +92,7 @@ pub fn plan(
     round: Round,
     verify: Verify,
 ) -> Found {
-    let mut found = Found {
-        updates: Vec::new(),
-        failures: Vec::new(),
-    };
+    let mut found = Found::default();
     if round == Round::Everything {
         state.public_checked = now;
     }
@@ -96,18 +117,14 @@ fn watch(
     let image = &item.image;
     let current = Version::parse(&image.version)?;
     let (newer, major) = candidates(&current, registry.tags_from(&image.image, &image.version)?);
-    note_major(
-        state,
-        item.key(),
-        major.map(|tag| {
-            format!(
-                "{} {tag} is out, and {} follows {}: move it by hand",
-                image.image,
-                item.service,
-                current.major()
-            )
-        }),
-    );
+    note_major(state, found, item.key(), current.major(), major, |tag| {
+        format!(
+            "{} {tag} is out, and {} follows {}: move it by hand",
+            image.image,
+            item.service,
+            current.major()
+        )
+    });
     for tag in newer {
         let digest = registry.digest(&image.image, &tag)?;
         let ripe = ripe(
@@ -144,7 +161,7 @@ fn watch(
     Ok(())
 }
 
-pub fn candidates(current: &Version, tags: Vec<String>) -> (Vec<String>, Option<String>) {
+pub fn candidates(current: &Version, tags: Vec<String>) -> (Vec<String>, Option<(u64, String)>) {
     let mut newer = Vec::new();
     let mut major = None::<(u64, String)>;
     for tag in tags {
@@ -163,19 +180,29 @@ pub fn candidates(current: &Version, tags: Vec<String>) -> (Vec<String>, Option<
         }
     }
     newer.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("one shape compares"));
-    (
-        newer.into_iter().map(|(_, tag)| tag).collect(),
-        major.map(|(_, tag)| tag),
-    )
+    (newer.into_iter().map(|(_, tag)| tag).collect(), major)
 }
 
 pub fn keep_notices(state: &mut State, keys: &[String]) {
     state.notices.retain(|key, _| keys.contains(key));
 }
 
-pub fn note_major(state: &mut State, key: String, notice: Option<String>) {
-    match notice {
-        Some(notice) => drop(state.notices.insert(key, notice)),
+pub fn note_major<U>(
+    state: &mut State,
+    found: &mut Found<U>,
+    key: String,
+    current: u64,
+    major: Option<(u64, String)>,
+    notice: impl FnOnce(&str) -> String,
+) {
+    match major {
+        Some((number, tag)) => {
+            found.majors.insert(
+                key.clone(),
+                format!("Major {number} is out, still on {current}: move it by hand"),
+            );
+            state.notices.insert(key, notice(&tag));
+        }
         None => drop(state.notices.remove(&key)),
     }
 }

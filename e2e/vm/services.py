@@ -464,8 +464,8 @@ sudo ip link set {STAND_IN} up
 
     vm.run("sudo install -D -m 644 /dev/null /srv/extra/moved/file")
     started = apply()
-    expect(started, "Started app", "Started extra")
-    assert "isn't healthy" not in started.stdout, "extra's check runs in its container's network"
+    expect(started, "services/app: Installed", "services/extra: Installed")
+    assert "Started, but" not in started.stdout, "extra's check runs in its container's network"
     mapped = int(vm.run("grep ^services: /etc/subuid").stdout.split(":")[1]) + 999
     expect(vm.run("sudo stat -c '%u:%g %a' /srv/extra /srv/extra/moved/file"),
            f"{mapped}:{mapped} 700", f"{mapped}:{mapped} 644")
@@ -505,12 +505,12 @@ sudo ip link set {STAND_IN} up
     expect(vm.run("sudo mothership secret app token", input="n3w-token\ny\n"), "Committed")
     link = vm.run(f"readlink {FLEET}/types/server/services/app/secrets/token.age").stdout
     assert link.strip() == "../../../../../shared/.secrets/token.age", link
-    expect(apply(), "Updated app")
+    expect(apply(), "services/app: Applied new settings")
     assert data("app", "token") == "n3w-token", "the secret command reaches the container"
     assert data("app", "conf") == "token = n3w-token\n"
 
     commit("Update app", pin("1.0.1"))
-    expect(apply(), "Updated app")
+    expect(apply(), "services/app: Updated 1.0.0 → 1.0.1")
     assert data("app", "version") == "1.0.1"
     gone = vm.run("sudo test -e /var/lib/services/snapshots/app", check=False).returncode
     assert gone != 0, "apply deletes the snapshot once the update ends"
@@ -528,17 +528,18 @@ sudo ip link set {STAND_IN} up
              "app's images.app and extra's images.extra both publish 80/tcp on public")
     commit("Publish 8443/tcp", "sed -i 's/\"443\\/udp\"/\"443\\/udp\", \"8443\\/tcp\"/' "
            "types/server/services/app/service.toml")
-    expect(apply(), "Updated app")
+    expect(apply(), "services/app: Applied new settings")
     assert running(vm, "extra"), "apply starts a service without a restart policy after Docker restarts"
     assert linked(vm), "the link works again after apply restarts Docker"
     commit("Stop publishing 8443/tcp", "git checkout HEAD~1 -- types/server/services/app/service.toml")
-    expect(apply(), "Updated app")
+    expect(apply(), "services/app: Applied new settings")
 
     drop = "git rm -q -r types/server/services/extra types/server/services/lonely"
     rejected("Drop extra", drop, "app's images.app lets extra call it, and the type has no service extra")
     callers.clear()
     commit("Drop extra and the link to it", f"{drop} && {pin('1.0.1')}")
-    expect(apply(), "Removed extra, keeping /srv/extra", "Removed lonely", "Updated app")
+    expect(apply(), "services/extra: Removed, keeping /srv/extra", "services/lonely: Removed",
+           "services/app: Applied new settings")
     assert LINK not in vm.run(f"{AS_SERVICES} network ls").stdout, "apply removes a link nobody needs"
     assert data("extra", "version") == "1.0.0", "a dropped service keeps its data"
     containers = vm.run("sudo -u services env DOCKER_HOST=unix:///run/user/$(id -u services)/docker.sock "
@@ -548,7 +549,7 @@ sudo ip link set {STAND_IN} up
     expect(vm.run("sudo mothership scan"), "/srv/extra", "/srv/stray")
 
     commit("Break app", pin("1.0.2"))
-    expect(apply(), "app failed, so it runs its last healthy versions again", "these services need attention", code=1)
+    expect(apply(), "services/app: Update failed and rolled back", "these services need attention", code=1)
     assert data("app", "version") == "1.0.1", "the last healthy version runs again"
     assert data("app", "precious") == "kept", "the snapshot is back"
     expect(vm.run("sudo mothership scan"), "not applied", "images.app 1.0.2 failed (app-app-1 reports unhealthy)")
@@ -564,7 +565,7 @@ sudo ip link set {STAND_IN} up
     registry.publish("1.0.3")
     vm.run("sudo systemctl start mothership-probe.service", check=False, timeout=600)
     expect(vm.run("sudo journalctl -u mothership-probe --no-pager"), "Pushed")
-    expect(apply(), "Updated app")
+    expect(apply(), "services/app: Updated")
     assert data("app", "version") == "1.0.3"
     digests = vm.run(f"{AS_SERVICES} images --quiet | xargs {AS_SERVICES} image inspect "
                      "--format '{{.RepoDigests}}'").stdout
@@ -575,7 +576,7 @@ sudo ip link set {STAND_IN} up
     assert log.startswith("minipc/probe Update 1 image"), log
 
     commit("Stop publishing 443/udp", "sed -i 's/, \"443\\/udp\"//' types/server/services/app/service.toml")
-    expect(apply(), "Updated app")
+    expect(apply(), "services/app: Applied new settings")
     assert reach(vm, "tcp", 80) == "1.0.3"
     assert reach(vm, "udp", 443) == "", "a port the fleet no longer declares is closed"
     allowed = vm.run("systemctl show -p SocketBindAllow mothership-services").stdout
@@ -636,7 +637,7 @@ def last_service(vm: VM, commit, apply) -> None:
     commit("Drop every service and Docker", "git rm -q -r types/server/services && sed -i "
            "'/\"docker-compose\"\\|\"docker.io\"\\|\"rootlesskit\"/d' types/server/system.toml")
     expect(vm.run("sudo mothership scan"), "the type runs no service")
-    expect(apply(), "Removed app", "Removed tool", "Removed the services account")
+    expect(apply(), "services/app: Removed", "services/tool: Removed", "Removed the services account")
     expect(vm.run("id services", check=False), "no such user", code=1)
     left = vm.run("ls -d /var/lib/services /var/lib/systemd/linger/services "
                   "/etc/systemd/system/mothership-services* "
@@ -689,23 +690,23 @@ services:
     volumes:
       - /srv/late:/data
 END""")
-    expect(apply(), "late waits for late0 to have an address, and starts then",
+    expect(apply(), "services/late: Waits for late0 to have an address, and starts then",
            "late: it waits for late0 to have an address", code=1)
     expect(vm.run("sudo mothership scan"), "late0 has no address yet")
     assert not running(vm, "late"), "late waits for late0"
     vm.run(f"sudo ip link add {LATE} type dummy && sudo ip link set {LATE} up && "
            f"sudo ip address add 10.98.0.1/24 dev {LATE}")
     deadline = time.time() + 180
-    unit = f"sudo journalctl -u mothership-services-start@{LATE} --no-pager"
-    while "Started late" not in vm.run(unit).stdout:
+    unit = f"sudo journalctl -u mothership-services-start@{LATE} --no-pager MOTHERSHIP_TOPIC=services/late"
+    while "Installed" not in vm.run(unit).stdout:
         if time.time() > deadline:
             sys.exit(f"late didn't start when {LATE} came up: see {LOG}")
         time.sleep(3)
-    assert "isn't healthy" not in vm.run(unit).stdout, f"late starts healthy on {LATE}"
+    assert "Started, but" not in vm.run(unit).stdout, f"late starts healthy on {LATE}"
     expect(vm.run("sudo ss -ulnp"), "10.98.0.1:8053")
     assert "late0" not in vm.run("sudo mothership scan").stdout, "late no longer waits"
     commit("Drop late", f"git rm -q -r {folder}")
-    expect(apply(), "Removed late")
+    expect(apply(), "services/late: Removed")
     vm.run(f"sudo ip link del {LATE}")
     expect(apply(), "Nothing to apply.")
 
@@ -826,7 +827,7 @@ END""")
     vm.run("sudo systemctl start mothership-probe.service", check=False, timeout=600)
     expect(vm.run(f"git -C {FLEET} fetch -q origin && git -C {FLEET} log -1 --format=%B origin/main"),
            "server/tool tool: 2.0.0 with a new digest")
-    expect(apply(), "Started tool")
+    expect(apply(), "services/tool: Installed")
     assert vm.run("sudo cat /srv/tool/version").stdout == "1.0.1", "the recipe's base runs"
 
     vm.run(f"cd {FLEET} && cat > {folder}/Dockerfile <<'END'\n{dockerfile('2.0.1')}END")

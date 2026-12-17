@@ -88,9 +88,16 @@ fn container(status: &str, exit_code: i64, restart_count: i64) -> Container {
         "Image": "sha256:0",
         "State": {"Status": status, "ExitCode": exit_code, "Pid": 0, "Health": null},
         "RestartCount": restart_count,
-        "Config": {"Labels": null},
+        "Config": {"Labels": {"com.docker.compose.service": "web"}},
     }))
     .unwrap()
+}
+
+fn failure(said: &str, full: &str) -> Option<Failure> {
+    Some(Failure {
+        said: said.into(),
+        full: full.into(),
+    })
 }
 
 #[test]
@@ -98,8 +105,11 @@ fn a_restart_during_the_watch_is_a_crash_and_an_older_one_isnt() {
     let before = BTreeMap::from([("c1".to_owned(), 2)]);
     assert_eq!(sick(&[container("running", 0, 2)], &before), None);
     assert_eq!(
-        sick(&[container("running", 0, 3)], &before).as_deref(),
-        Some("app-web-1 crashed and restarted")
+        sick(&[container("running", 0, 3)], &before),
+        failure(
+            "web crashed and restarted",
+            "app-web-1 crashed and restarted"
+        )
     );
 }
 
@@ -108,8 +118,20 @@ fn only_a_failed_exit_is_a_crash() {
     let before = BTreeMap::from([("c1".to_owned(), 0)]);
     assert_eq!(sick(&[container("exited", 0, 0)], &before), None);
     assert_eq!(
-        sick(&[container("exited", 1, 0)], &before).as_deref(),
-        Some("app-web-1 stopped with code 1")
+        sick(&[container("exited", 1, 0)], &before),
+        failure("web stopped with code 1", "app-web-1 stopped with code 1")
+    );
+}
+
+#[test]
+fn an_unhealthy_container_is_named_by_its_compose_service() {
+    let mut sick_one = container("running", 0, 0);
+    sick_one.state.health = Some(ContainerHealth {
+        status: "unhealthy".into(),
+    });
+    assert_eq!(
+        sick(&[sick_one], &BTreeMap::new()),
+        failure("web reported unhealthy", "app-web-1 reports unhealthy")
     );
 }
 

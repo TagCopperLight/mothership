@@ -9,35 +9,43 @@ use crate::{fleet::Fleet, util::http::Curl, util::style};
 use anyhow::{Result, bail};
 use std::{thread, time::Duration};
 
+#[derive(Default)]
+pub struct Started {
+    pub names: Vec<String>,
+    pub failed: Vec<String>,
+}
+
 pub fn services(
     engine: &dyn Engine,
     places: &Places,
     state: &State,
     facing: Option<&str>,
     wanted: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    state
-        .services
-        .iter()
-        .filter(|(name, entry)| !entry.running.is_empty() && entry.update.is_none() && wanted(name))
-        .filter_map(|(name, _)| {
-            one(engine, places, name, facing)
-                .err()
-                .map(|e| format!("{name} didn't start: {e:#}"))
-        })
-        .collect()
+) -> Started {
+    let mut started = Started::default();
+    for (name, entry) in &state.services {
+        if entry.running.is_empty() || entry.update.is_some() || !wanted(name) {
+            continue;
+        }
+        match one(engine, places, name, facing) {
+            Ok(true) => started.names.push(name.clone()),
+            Ok(false) => {}
+            Err(e) => started.failed.push(format!("{name} didn't start: {e:#}")),
+        }
+    }
+    started
 }
 
-fn one(engine: &dyn Engine, places: &Places, name: &str, facing: Option<&str>) -> Result<()> {
+fn one(engine: &dyn Engine, places: &Places, name: &str, facing: Option<&str>) -> Result<bool> {
     let Bindings {
         binding,
         interfaces,
     } = binding(places, name)?;
     if facing.is_some_and(|interface| !interfaces.contains(interface)) {
-        return Ok(());
+        return Ok(false);
     }
     let stale = match binding {
-        Binding::Waiting(_) => return Ok(()),
+        Binding::Waiting(_) => return Ok(false),
         Binding::Current => None,
         Binding::Stale(config) => Some(config),
     };
@@ -55,6 +63,7 @@ fn one(engine: &dyn Engine, places: &Places, name: &str, facing: Option<&str>) -
             })
         }
     }
+    .map(|()| true)
 }
 
 fn waiting(
@@ -114,7 +123,7 @@ pub fn command(interface: Option<&str>) -> Result<()> {
         return Ok(());
     }
     let mut state = State::load()?;
-    let mut failed = services(&docker, &places, &state, interface, &|_| true);
+    let mut failed = services(&docker, &places, &state, interface, &|_| true).failed;
     failed.extend(waiting(&docker, &places, &mut state, interface)?);
     if !failed.is_empty() {
         bail!("{}", failed.join("\n"));

@@ -19,9 +19,38 @@ use std::{
 
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Noun {
+    EtcFile,
+    ServiceFile,
+    File,
+    DconfKey,
+}
+
+impl Noun {
+    pub fn one(self) -> &'static str {
+        match self {
+            Noun::EtcFile => "/etc file",
+            Noun::ServiceFile => "service file",
+            Noun::File => "file",
+            Noun::DconfKey => "dconf key",
+        }
+    }
+
+    pub fn many(self) -> &'static str {
+        match self {
+            Noun::EtcFile => "files in /etc",
+            Noun::ServiceFile => "service files",
+            Noun::File => "files",
+            Noun::DconfKey => "dconf keys",
+        }
+    }
+}
+
 pub enum What {
     Named(String),
-    Counted(&'static str),
+    Counted(Noun),
+    Own(&'static str),
     Whole,
 }
 
@@ -170,7 +199,9 @@ impl Revert {
         matches!(
             self,
             Revert::Machine(Machine::Container(
-                services::Action::Deploy(_) | services::Action::Remove(_)
+                services::Action::Deploy(_)
+                    | services::Action::Remove(_)
+                    | services::Action::Start(_)
             )) | Revert::Machine(Machine::Binary(Binary::Write(_)))
         )
     }
@@ -193,11 +224,11 @@ impl Machine {
         match self {
             Machine::Install(name) => ("installed", named(name), None),
             Machine::Uninstall(name) => ("uninstalled", named(name), None),
-            Machine::Etc(Etc::Write(p)) => ("wrote", What::Counted("/etc file"), detail(p)),
+            Machine::Etc(Etc::Write(p)) => ("changed", What::Counted(Noun::EtcFile), detail(p)),
             Machine::Etc(Etc::Restore { path: p, .. }) => {
-                ("restored", What::Counted("/etc file"), detail(p))
+                ("restored", What::Counted(Noun::EtcFile), detail(p))
             }
-            Machine::Etc(Etc::Delete(p)) => ("deleted", What::Counted("/etc file"), detail(p)),
+            Machine::Etc(Etc::Delete(p)) => ("deleted", What::Counted(Noun::EtcFile), detail(p)),
             Machine::Binary(Binary::Write(file)) => ("downloaded", path(file), None),
             Machine::Binary(Binary::Delete(file)) => ("deleted", path(file), None),
             Machine::Unit(unit) => {
@@ -214,8 +245,8 @@ impl Machine {
                 services::Action::RemoveContainer(name) => ("removed container", named(name), None),
                 services::Action::RemoveLink(name) => ("removed network", named(name), None),
                 services::Action::Overwrite { service, file } => (
-                    "wrote",
-                    What::Counted("service file"),
+                    "changed",
+                    What::Counted(Noun::ServiceFile),
                     Some(format!("{service}/{}", file.display())),
                 ),
                 services::Action::Probe => ("installed the probe", What::Whole, None),
@@ -248,16 +279,18 @@ impl User {
             User::InstallTool { tool, .. } => ("installed", named(tool.name()), None),
             User::ReinstallTool { tool, .. } => ("reinstalled", named(tool.name()), None),
             User::UninstallTool { name, .. } => ("uninstalled", named(name), None),
-            User::RunInstaller(name) => ("ran installer", named(name), None),
-            User::InitChezmoi => ("wrote the chezmoi config", What::Whole, None),
+            User::RunInstaller(name) => ("installed", named(name), None),
+            User::InitChezmoi => ("changed", What::Own("chezmoi config"), None),
             User::ApplyFile { path, .. } => (
-                "wrote",
-                What::Counted("file"),
+                "changed",
+                What::Counted(Noun::File),
                 Some(path.display().to_string()),
             ),
-            User::WriteDconf { key, .. } => ("set", What::Counted("dconf key"), Some(key.clone())),
+            User::WriteDconf { key, .. } => {
+                ("set", What::Counted(Noun::DconfKey), Some(key.clone()))
+            }
             User::ResetDconf { key, .. } => {
-                ("reset", What::Counted("dconf key"), Some(key.clone()))
+                ("reset", What::Counted(Noun::DconfKey), Some(key.clone()))
             }
         }
     }

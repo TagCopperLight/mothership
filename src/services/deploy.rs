@@ -1,7 +1,7 @@
 use super::{
     COMPOSE, Check, Pin, Published, Rendered, SECRETS, Service, compose,
     confirm::Unconfirmed,
-    docker::{Engine, Health, Project},
+    docker::{Engine, Failure, Health, Project},
     link,
     owner::{self, Owners},
     port::{self, Bound},
@@ -65,8 +65,8 @@ impl Places {
 pub enum Outcome {
     Started,
     Updated,
-    Unhealthy(String),
-    RolledBack(String),
+    Unhealthy(Failure),
+    RolledBack(Failure),
     Blocked(String),
     Refused(String),
     Waiting(String),
@@ -83,27 +83,75 @@ impl Outcome {
         }
     }
 
-    fn said(&self, name: &str) -> String {
+    fn said(&self, several: bool, changes: &[Changed]) -> String {
         match self {
-            Outcome::Started => format!("Started {name}"),
-            Outcome::Updated => format!("Updated {name}"),
-            Outcome::Unhealthy(why) => format!("Started {name}, which isn't healthy: {why}"),
-            Outcome::RolledBack(why) => {
-                format!("{name} failed, so it runs its last healthy versions again: {why}")
+            Outcome::Started => format!("Installed {}", running(several, changes)),
+            Outcome::Updated => updated(several, changes),
+            Outcome::Unhealthy(failure) => format!("Started, but {}", failure.said),
+            Outcome::RolledBack(failure) => {
+                format!("Update failed and rolled back: {}", failure.said)
             }
             Outcome::Blocked(pins) => {
-                format!("Left {name} alone: {pins} failed its health check here before")
+                format!("Left alone: {pins} failed its health check here before")
             }
-            Outcome::Refused(why) => format!("Left {name} alone: {why}"),
+            Outcome::Refused(why) => format!("Left alone: {why}"),
             Outcome::Waiting(interface) => {
-                format!("{name} waits for {interface} to have an address, and starts then")
+                format!("Waits for {interface} to have an address, and starts then")
             }
+        }
+    }
+
+    fn failure(&self) -> Option<&Failure> {
+        match self {
+            Outcome::Unhealthy(failure) | Outcome::RolledBack(failure) => Some(failure),
+            _ => None,
         }
     }
 }
 
+type Changed<'a> = (&'a str, Option<&'a Pin>, &'a Pin);
+
+fn named(several: bool, image: &str, version: &str) -> String {
+    match several {
+        true => format!("{image} {version}"),
+        false => version.to_owned(),
+    }
+}
+
+fn running(several: bool, changes: &[Changed]) -> String {
+    let versions: Vec<String> = changes
+        .iter()
+        .map(|(image, _, pin)| named(several, image, &pin.version))
+        .collect();
+    style::list(&versions)
+}
+
+fn updated(several: bool, changes: &[Changed]) -> String {
+    let (mut moved, mut rebuilt, mut added) = (Vec::new(), Vec::new(), Vec::new());
+    for (image, old, new) in changes {
+        match old {
+            Some(old) if old.version != new.version => moved.push(named(
+                several,
+                image,
+                &format!("{} → {}", old.version, new.version),
+            )),
+            Some(_) => rebuilt.push(format!("{image} {} (new build, same version)", new.version)),
+            None => added.push(format!("{image} {}", new.version)),
+        }
+    }
+    let parts: Vec<String> = [("updated", moved), ("refreshed", rebuilt), ("added", added)]
+        .into_iter()
+        .filter(|(_, things)| !things.is_empty())
+        .map(|(verb, things)| format!("{verb} {}", style::list(&things)))
+        .collect();
+    match parts.is_empty() {
+        true => "Applied new settings".to_owned(),
+        false => style::capitalize(&style::list(&parts)),
+    }
+}
+
 fn topic(name: &str) -> String {
-    format!("apply/services/{name}")
+    format!("services/{name}")
 }
 
 fn short_digest(digest: &str) -> &str {
@@ -111,34 +159,16 @@ fn short_digest(digest: &str) -> &str {
     &bare[..bare.len().min(12)]
 }
 
-fn report_text(
-    name: &str,
-    outcome: &Outcome,
-    before: Option<&Deployed>,
-    after: &Deployed,
-) -> String {
+fn report_text(outcome: &Outcome, before: Option<&Deployed>, after: &Deployed) -> String {
     let prev = before.map(|b| &b.running);
-    let mut changes: Vec<(&str, Option<&Pin>, &Pin)> = Vec::new();
+    let mut changes: Vec<Changed> = Vec::new();
     for (image, pin) in &after.running {
         let old = prev.and_then(|running| running.get(image));
         if old != Some(pin) {
             changes.push((image.as_str(), old, pin));
         }
     }
-    let summary = match outcome {
-        Outcome::Updated => match changes.as_slice() {
-            [(_, Some(old), new)] if old.version != new.version => {
-                format!("Updated {name} ({} → {})", old.version, new.version)
-            }
-            [(_, Some(_), new)] => format!("Updated {name} ({} digest)", new.version),
-            _ => format!("Updated {name}"),
-        },
-        Outcome::Started => match after.running.values().collect::<Vec<_>>().as_slice() {
-            [only] => format!("Started {name} ({})", only.version),
-            _ => format!("Started {name}"),
-        },
-        _ => style::clean(&outcome.said(name)),
-    };
+    let title = style::clean(&outcome.said(after.running.len() > 1, &changes));
     let mut lines = Vec::new();
     match outcome {
         Outcome::Updated => {
@@ -178,19 +208,28 @@ fn report_text(
             }
         }
     }
-    if lines.is_empty() {
-        summary
-    } else {
-        format!("{summary}\n\n{}", lines.join("\n"))
+    let mut body = Vec::new();
+    if let Some(failure) = outcome.failure()
+        && failure.said != failure.full
+    {
+        body.push(failure.full.clone());
     }
+    if !lines.is_empty() {
+        body.push(lines.join("\n"));
+    }
+    [vec![title], body].concat().join("\n\n")
 }
 
 pub fn removed(places: &Places, name: &str) {
     log::topic(
         Level::Info,
         &topic(name),
-        &format!("Removed {name}, keeping {}", places.data(name).display()),
+        &format!("Removed, keeping {}", places.data(name).display()),
     );
+}
+
+pub fn started(name: &str) {
+    log::topic(Level::Info, &topic(name), "Started");
 }
 
 pub fn fingerprint(service: &Service, rendered: &Rendered) -> String {
@@ -503,11 +542,14 @@ pub fn deploy(
     let name = &service.name;
     let mut entry = before.cloned().unwrap_or_default();
     if entry.update.is_some() {
-        let why = "its last update didn't finish".to_owned();
+        let why = Failure::plain("its last update didn't finish");
         let after = roll_back(engine, places, name, &mut entry, save).with_context(|| {
             format!("{name}'s last update didn't finish, and putting it back failed")
         })?;
-        return Ok((rolled_back(entry, &why, after), Outcome::RolledBack(why)));
+        return Ok((
+            rolled_back(entry, &why.full, after),
+            Outcome::RolledBack(why),
+        ));
     }
     if service.unbuilt() {
         bail!("{name} waits for the fleet's CI to build its recipe");
@@ -577,7 +619,7 @@ pub fn deploy(
         }
         Err(e) => return Err(e),
     };
-    let started = (|| {
+    let started = (|| -> Result<Option<Failure>> {
         if let Some(update) = &mut entry.update {
             style::step(&format!("Stopping {name} and copying its data"));
             engine.stop(name)?;
@@ -590,21 +632,28 @@ pub fn deploy(
         }
         join_links(engine, places, name)?;
         style::step(&format!("Starting {name}"));
-        engine.up(&project)?;
+        if let Err(e) = engine.up(&project) {
+            return Ok(Some(Failure::compose(&e)));
+        }
         style::step(&format!("Checking that {name} stays healthy"));
-        engine.health(name, &checks(places, name)?)
+        Ok(match engine.health(name, &checks(places, name)?)? {
+            Health::Healthy => None,
+            Health::Unhealthy(failure) => Some(failure),
+        })
     })();
-    let failure = match started {
-        Ok(Health::Healthy) => None,
-        Ok(Health::Unhealthy(why)) => Some(why),
-        Err(e) => Some(format!("{e:#}")),
-    };
+    let failure = started.unwrap_or_else(|e| Some(Failure::plain(format!("{e:#}"))));
     let outcome = match failure {
         Some(why) if update => {
             let after = roll_back(engine, places, name, &mut entry, save).with_context(|| {
-                format!("{name} failed ({why}), and putting it back failed too")
+                format!(
+                    "{name} failed ({}), and putting it back failed too",
+                    why.full
+                )
             })?;
-            return Ok((rolled_back(entry, &why, after), Outcome::RolledBack(why)));
+            return Ok((
+                rolled_back(entry, &why.full, after),
+                Outcome::RolledBack(why),
+            ));
         }
         Some(why) => Outcome::Unhealthy(why),
         None if update => Outcome::Updated,
@@ -618,7 +667,7 @@ pub fn deploy(
     entry.problem = match &outcome {
         Outcome::Unhealthy(why) => Some(Problem {
             fleet: wanted.fleet.clone(),
-            why: format!("it isn't healthy: {why}"),
+            why: format!("it isn't healthy: {}", why.full),
         }),
         _ => None,
     };
@@ -719,7 +768,7 @@ pub fn record(
         log::topic(
             outcome.level(),
             &topic(name),
-            &report_text(name, outcome, before.as_ref(), entry),
+            &report_text(outcome, before.as_ref(), entry),
         );
         state.services.insert(name.clone(), entry.clone());
     }
@@ -756,7 +805,7 @@ fn rolled_back(mut entry: Deployed, why: &str, after: Health) -> Deployed {
         describe(&entry.running.iter().collect::<Vec<_>>())
     );
     if let Health::Unhealthy(again) = after {
-        problem.push_str(&format!(", which isn't healthy either: {again}"));
+        problem.push_str(&format!(", which isn't healthy either: {}", again.full));
     }
     let failed: Vec<(String, super::Pin)> = failed
         .into_iter()

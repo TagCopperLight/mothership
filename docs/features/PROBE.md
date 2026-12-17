@@ -22,7 +22,7 @@ Images come from a public registry, from one of the owner's repos whose CI publi
 
 The probe runs on the machine `mothership.toml` names, under a temporary user of its own. For each pinned image or release it picks the newest version with the pin's major and shape, at least 2 days old when public, and writes the new version and digest (or binary hashes) when it moved forward, or when the same version got a new digest. A newer major only goes to the journal as a warning. It signs one commit on top of `main`, after checking every commit since its machine's last accepted one, and waits while one would be refused.
 
-Journal entries carry a `MOTHERSHIP_TOPIC`: `probe/majors/<key>` for a new major, and `probe/updates` for each pushed commit, listing what moved.
+The probe writes its journal entries as `mothership-probe`, and each carries a `MOTHERSHIP_TOPIC`: `majors/<service>-<image>` (or `majors/<release>`) when a new major comes out or the last one is taken, and `updates` for each pushed commit, titled with what moved, such as "New versions: psst 1.4.2, immich server 2.1.0".
 
 When a base image an owner's Dockerfile names changes, the probe asks that repo's CI to rebuild the current version through a `rebuild` event, and pins the new digest. A recipe image is pinned only when it was built from a fleet commit root accepted.
 

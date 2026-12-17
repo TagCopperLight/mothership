@@ -1,4 +1,4 @@
-use super::{File, Release, owner, state::Failed};
+use super::{File, Release, owner, state::State};
 use crate::{
     fleet::{
         Fleet, Member,
@@ -91,26 +91,35 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
         }
     }
     let releases = &fleet.system.releases;
-    let mut failed = Failed::load()?;
+    let mut state = State::load()?;
     let token = || credentials::open(fleet, Host::GitHub);
     let download = |release: &Release, file: &File| {
         super::download(&crate::util::http::download_with, &token, release, file)
     };
-    let swapped = swap(releases, &services, changes, &download, &units, &mut failed)?;
-    failed.save()?;
+    let swapped = swap(releases, &services, changes, &download, &units, &mut state)?;
     for name in swapped.releases {
         let version = &releases[name].version;
-        let topic = format!("apply/releases/{name}");
-        match &swapped.failure {
-            None => log::topic(Level::Info, &topic, &format!("{name} runs {version}")),
-            Some(why) => log::topic(
-                Level::Warn,
-                &topic,
-                &format!("{name} {version} failed to start, so its binaries went back: {why}"),
-            ),
+        let failure = swapped.failure.as_deref();
+        let (level, text) = said(state.version(name), version, failure);
+        if failure.is_none() {
+            state.installed(name, version);
         }
+        log::topic(level, &format!("programs/{name}"), &text);
     }
+    state.save()?;
     Ok(())
+}
+
+fn said(previous: Option<&str>, version: &str, failure: Option<&str>) -> (Level, String) {
+    match (failure, previous) {
+        (Some(why), _) => (
+            Level::Warn,
+            format!("Update to {version} failed and rolled back: {why}"),
+        ),
+        (None, None) => (Level::Info, format!("Installed {version}")),
+        (None, Some(old)) if old == version => (Level::Info, format!("Still on {version}")),
+        (None, Some(old)) => (Level::Info, format!("Updated {old} → {version}")),
+    }
 }
 
 pub struct Swapped<'a> {
@@ -125,7 +134,7 @@ pub fn swap<'a>(
     changes: &[&Change],
     download: &dyn Fn(&Release, &File) -> Result<Vec<u8>>,
     units: &Units,
-    failed: &mut Failed,
+    state: &mut State,
 ) -> Result<Swapped<'a>> {
     let mut new = Vec::new();
     let mut touched = BTreeSet::new();
@@ -197,7 +206,7 @@ pub fn swap<'a>(
     }
     restart_all(units, &running)?;
     for name in &swapped.releases {
-        failed.add(name, &releases[*name]);
+        state.add(name, &releases[*name]);
     }
     swapped.failure = Some(format!("{why:#}"));
     Ok(swapped)
@@ -272,12 +281,12 @@ fn watch(units: &Units, restarted: &[(Scope, Vec<Shown>)]) -> Result<()> {
 }
 
 pub fn problems(fleet: &Fleet) -> Result<Vec<String>> {
-    let failed = Failed::load()?;
+    let state = State::load()?;
     Ok(fleet
         .system
         .releases
         .iter()
-        .filter(|(name, release)| failed.holds(name, release))
+        .filter(|(name, release)| state.holds(name, release))
         .map(|(name, release)| {
             format!(
                 "{name}: {} failed to start, so its binaries went back",
@@ -288,9 +297,9 @@ pub fn problems(fleet: &Fleet) -> Result<Vec<String>> {
 }
 
 pub fn forget_outdated(fleet: &Fleet) -> Result<()> {
-    let mut failed = Failed::load()?;
-    failed.keep_current(&fleet.system.releases);
-    failed.save()
+    let mut state = State::load()?;
+    state.keep_current(&fleet.system.releases);
+    state.save()
 }
 
 #[cfg(test)]
