@@ -88,7 +88,7 @@ pub fn scan(fleet: &Fleet, member: &Member, chezmoi: &Chezmoi) -> Result<Vec<Ite
             })
             .showing(Preview::Chezmoi {
                 path: path.clone(),
-                root: root.clone(),
+                root: Box::new(root.clone()),
             });
         let item = if encrypted.contains(&path) {
             item.secret(Secret::Fleet)

@@ -279,7 +279,7 @@ Error: machines couldn't load the fleet after this change, so nothing changed: l
 [exit 1]
 $ cd /var/lib/mothership/fleet/types/workstation/users/me/home && mv dot_proxy.tmpl private_dot_proxy.tmpl &&
 > echo y | sudo mothership commit "Read the proxy key" >/dev/null
-$ echo y | sudo mothership apply >/dev/null && cat ~/.proxy && stat -c '%a' ~/.proxy
+$ echo y | sudo mothership apply >/dev/null && echo y | sudo mothership apply >/dev/null && cat ~/.proxy && stat -c '%a' ~/.proxy
 PROXY-SECRET
 600
 $ printf '*\ny\n' | sudo mothership trust desktop workstation root="$(sudo grep -o 'age1.*' /root/desktop.txt)" \
@@ -317,6 +317,7 @@ $ sudo mv /etc/mothership/key.txt /root/laptop.txt && sudo mv /etc/mothership/si
 > sudo mv /root/desktop.txt /etc/mothership/key.txt && sudo mv /root/desktop-signing /etc/mothership/signing
 $ mv ~/.config/mothership/key.txt ~/laptop.txt && mv ~/desktop.txt ~/.config/mothership/key.txt
 $ printf 'name = "desktop"\n' | sudo tee /etc/mothership/machine.toml >/dev/null
+$ echo y | sudo mothership apply >/dev/null
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
 \d+ ignored (re)

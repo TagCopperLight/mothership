@@ -7,7 +7,8 @@ shared/                   files and secrets several homes get, linked from each 
 layers/psst/              system.toml and etc/ several types include
 types/workstation/
 ├── system.toml           packages, services, releases, hardware and options
-├── etc/                  files copied into /etc
+├── etc/                  files and *.tmpl templates copied into /etc
+│   └── .secrets/         secrets /etc templates read, never written to /etc
 ├── ignore.txt            differences scan never reports (also per user)
 ├── services/app/         a service: its containers, files and secrets
 └── users/alice/
@@ -19,7 +20,7 @@ types/workstation/
 
 `mothership.toml` must say `apply = "automatic"`, so every machine applies a push within a minute, or `apply = "manual"`, so a machine changes only when someone runs `sudo mothership apply` on it.
 
-A home links each shared file it wants, one link per file, and only the homes linking a file get it. When several homes on a machine gain the same new file, review offers to write it there and link it from each of them. Scan reports a shared file no home links. An encrypted file in a type's `etc/` or `services/` can link a shared secret too, which root then opens. A template reads a secret with `{{ include ".secrets/api-key.age" | decrypt }}`, and then needs `private_` in its name. It can read `.profile` (the type), `.user`, `.options` (the options the machine turns on) and `.hardware` (the names of the hardware blocks it detects), such as `{{ if has "nvidia" .hardware }}`. With `ssh_from = ["workstation", "server/dev"]` in `user.toml`, `.authorized_keys` lists the SSH keys of every workstation user and of dev on every server, for an `authorized_keys.tmpl` to write. Review saves an edit to a template's plain text back into it, and leaves an edit to its `{{ }}` parts to you.
+A home links each shared file it wants, one link per file, and only the homes linking a file get it. When several homes on a machine gain the same new file, review offers to write it there and link it from each of them. Scan reports a shared file no home links. An encrypted file in a type's `etc/` or `services/` can link a shared secret too, which root then opens. A template reads a secret with `{{ include ".secrets/api-key.age" | decrypt }}`, and then needs `private_` in its name. It can read `.machine` (the machine's name), `.profile` (the type), `.user`, `.options` (the options the machine turns on) and `.hardware` (the names of the hardware blocks it detects), such as `{{ if has "nvidia" .hardware }}`. With `ssh_from = ["workstation", "server/dev"]` in `user.toml`, `.authorized_keys` lists the SSH keys of every workstation user and of dev on every server, for an `authorized_keys.tmpl` to write. Files in `etc/` (in a type or a layer) may be `.tmpl` templates too, with `.machine`, `.profile`, `.options` and `.hardware`, reading secrets from the type's `etc/.secrets/` with `{{ include ".secrets/name.age" | decrypt }}` (written readable by root only). Review saves an edit to a template's plain text back into it, and leaves an edit to its `{{ }}` parts to you.
 
 ```toml
 include = ["psst"]

@@ -74,7 +74,13 @@ fn templates_see_the_hardware_and_options_the_machine_turned_on() {
     fs::create_dir_all(user_dir.join(homes::HOME)).unwrap();
     fs::write(user_dir.join(USER_TOML), "").unwrap();
     let repo = load(&dir, &["dual-boot"], &intel()).unwrap();
-    let config = chezmoi_config(&repo, &repo.profiles[0], &crate::support::current_user());
+    let config = chezmoi_config(
+        &repo,
+        "desk",
+        &repo.profiles[0],
+        &crate::support::current_user(),
+    );
+    assert_eq!(config.machine, "desk");
     assert_eq!(config.hardware, ["intel"]);
     assert_eq!(config.options, ["dual-boot"]);
 }
@@ -376,4 +382,76 @@ fn a_linked_etc_secret_is_not_treated_as_a_symlink() {
     let repo = Repo::new(dir.path().to_path_buf(), "workstation", &[], &intel()).unwrap();
     assert!(!repo.etc_is_link(Path::new("bunker/password")).unwrap());
     assert!(repo.etc_is_link(Path::new("resolv.conf")).unwrap());
+}
+
+#[test]
+fn etc_templates_and_root_secrets_are_tracked_and_checked() {
+    let dir = checkout("");
+    let etc = dir.path().join("types/workstation/etc");
+    fs::create_dir_all(etc.join(".secrets")).unwrap();
+    fs::write(etc.join(".secrets/snitch-desk.key.age"), "sealed").unwrap();
+    fs::write(etc.join("snitch.toml.tmpl"), "name = \"{{ .machine }}\"\n").unwrap();
+    fs::write(
+        etc.join("snitch.key.tmpl"),
+        "{{ include \".secrets/snitch-desk.key.age\" | decrypt }}",
+    )
+    .unwrap();
+
+    let repo = Repo::new(dir.path().to_path_buf(), "workstation", &[], &intel()).unwrap();
+    assert!(repo.etc.contains(Path::new("snitch.toml")));
+    assert!(repo.etc.contains(Path::new("snitch.key")));
+    assert!(!repo.etc.contains(Path::new(".secrets/snitch-desk.key")));
+    assert!(repo.template_etc.contains(Path::new("snitch.toml")));
+    assert!(repo.template_etc.contains(Path::new("snitch.key")));
+    assert!(!repo.secret_etc.contains(Path::new("snitch.toml")));
+    assert!(repo.secret_etc.contains(Path::new("snitch.key")));
+    assert_eq!(
+        repo.etc_source(Path::new("snitch.toml")),
+        etc.join("snitch.toml.tmpl")
+    );
+    assert_eq!(
+        repo.etc_source(Path::new("snitch.key")),
+        etc.join("snitch.key.tmpl")
+    );
+    assert_eq!(repo.etc_mode(Path::new("snitch.toml")).unwrap().0, 0o644);
+    assert_eq!(repo.etc_mode(Path::new("snitch.key")).unwrap().0, 0o600);
+    assert_eq!(
+        etc_secrets(&dir.path().join("types/workstation")).unwrap(),
+        vec![etc.join(".secrets/snitch-desk.key.age")]
+    );
+
+    fs::write(etc.join(".secrets/plain.txt"), "oops").unwrap();
+    refused(&dir, &[], &intel(), "isn't encrypted");
+    fs::remove_file(etc.join(".secrets/plain.txt")).unwrap();
+
+    fs::write(etc.join("snitch.toml"), "plain").unwrap();
+    refused(&dir, &[], &intel(), "declared more than once");
+}
+
+#[test]
+fn layers_allow_etc_templates_but_not_dot_secrets() {
+    let dir = checkout("include = [\"psst\"]\n");
+    let layer_etc = dir.path().join("layers/psst/etc");
+    fs::create_dir_all(&layer_etc).unwrap();
+    fs::write(dir.path().join("layers/psst/system.toml"), "").unwrap();
+    fs::write(
+        layer_etc.join("snitch.toml.tmpl"),
+        "name = \"{{ .machine }}\"\n",
+    )
+    .unwrap();
+    fs::write(
+        layer_etc.join("snitch.key.tmpl"),
+        "{{ include \".secrets/snitch.key.age\" | decrypt }}",
+    )
+    .unwrap();
+
+    let repo = Repo::new(dir.path().to_path_buf(), "workstation", &[], &intel()).unwrap();
+    assert!(repo.template_etc.contains(Path::new("snitch.toml")));
+    assert!(repo.template_etc.contains(Path::new("snitch.key")));
+    assert!(repo.secret_etc.contains(Path::new("snitch.key")));
+    assert_eq!(repo.layer(Path::new("snitch.toml")), Some("psst"));
+
+    fs::create_dir_all(layer_etc.join(".secrets")).unwrap();
+    fs::write(layer_etc.join(".secrets/key.age"), "sealed").unwrap();
+    refused(&dir, &[], &intel(), "a layer can't hold");
 }

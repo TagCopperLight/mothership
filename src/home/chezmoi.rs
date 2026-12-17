@@ -55,11 +55,75 @@ pub struct ChezmoiConfig {
     pub source: PathBuf,
     pub identity: PathBuf,
     pub recipients: PathBuf,
+    pub machine: String,
     pub profile: String,
     pub user: String,
     pub hardware: Vec<String>,
     pub options: Vec<String>,
     pub logins: Option<Vec<String>>,
+}
+
+pub struct EtcTemplate<'a> {
+    pub source: &'a Path,
+    pub key: Option<&'a age::x25519::Identity>,
+    pub machine: &'a str,
+    pub profile: &'a str,
+    pub hardware: &'a [String],
+    pub options: &'a [String],
+}
+
+pub fn execute_template(ctx: &EtcTemplate, template: &str) -> Result<Vec<u8>> {
+    let dir = TempDir::new()?;
+    let mut table = serde_json::json!({
+        "sourceDir": ctx.source,
+        "data": {
+            "machine": ctx.machine,
+            "profile": ctx.profile,
+            "hardware": ctx.hardware,
+            "options": ctx.options,
+        },
+    });
+    if let Some(key) = ctx.key {
+        let identity = dir.path().join("key.txt");
+        secrets::write_key(&identity, key)?;
+        table["encryption"] = serde_json::json!("age");
+        table["age"] = serde_json::json!({
+            "useBuiltin": true,
+            "identity": identity,
+        });
+    }
+    let config_path = dir.path().join("chezmoi.toml");
+    fs::write(&config_path, toml::to_string(&table)?)?;
+    let template_path = dir.path().join("template.tmpl");
+    fs::write(&template_path, template)?;
+    let args = [
+        OsStr::new("execute-template"),
+        OsStr::new("--file"),
+        template_path.as_os_str(),
+    ];
+    let mut command = Command::new("chezmoi");
+    command
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--persistent-state")
+        .arg(dir.path().join("state.boltdb"))
+        .arg("--cache")
+        .arg(dir.path().join("cache"))
+        .args(args)
+        .env_clear()
+        .envs([
+            ("PATH", user::SYSTEM_PATH),
+            ("LANG", "C.UTF-8"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ])
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .env("XDG_STATE_HOME", dir.path().join("state"));
+    let out = cmd::output(command, "chezmoi", &args)?;
+    dir.close().context("removing chezmoi's temporary folder")?;
+    Ok(out)
 }
 
 #[derive(Clone)]
@@ -195,6 +259,7 @@ pub fn configured(user: &User, config: &ChezmoiConfig) -> Result<bool> {
 
 fn config_text(config: &ChezmoiConfig) -> Result<String> {
     let mut data = serde_json::json!({
+        "machine": config.machine,
         "profile": config.profile,
         "user": config.user,
         "hardware": config.hardware,

@@ -17,6 +17,7 @@ fn the_config_text_stays_byte_for_byte_the_same() {
         source: PathBuf::from("/fleet/types/workstation/users/me/home"),
         identity: PathBuf::from("/home/me/.config/mothership/key.txt"),
         recipients: PathBuf::from("/home/me/.config/mothership/recipients.txt"),
+        machine: "desk".into(),
         profile: "workstation".into(),
         user: "me".into(),
         hardware: vec!["amd".into(), "battery".into()],
@@ -34,6 +35,7 @@ useBuiltin = true
 
 [data]
 hardware = ["amd", "battery"]
+machine = "desk"
 options = ["encrypted"]
 profile = "workstation"
 user = "me"
@@ -69,6 +71,7 @@ fn the_login_keys_reach_chezmoi_only_when_ssh_from_lists_some() {
         source: PathBuf::from("/home"),
         identity: PathBuf::from("/key.txt"),
         recipients: PathBuf::from("/recipients.txt"),
+        machine: "desk".into(),
         profile: "server".into(),
         user: "me".into(),
         hardware: Vec::new(),

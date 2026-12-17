@@ -8,6 +8,7 @@ useBuiltin = true
 
 [data]
 hardware = []
+machine = "machine"
 options = []
 profile = "server"
 user = "me"

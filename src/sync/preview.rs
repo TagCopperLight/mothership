@@ -46,7 +46,7 @@ pub enum Preview {
     },
     Chezmoi {
         path: PathBuf,
-        root: chezmoi::Root,
+        root: Box<chezmoi::Root>,
     },
     Unit(String),
     AsUser {
@@ -56,6 +56,10 @@ pub enum Preview {
     Decrypted {
         source: PathBuf,
         keys: Keys,
+        now: Option<PathBuf>,
+    },
+    Rendered {
+        old: Vec<u8>,
         now: Option<PathBuf>,
     },
     Locked,
@@ -90,6 +94,9 @@ impl Preview {
             | Preview::Original { path, .. }
             | Preview::Diff { new: path, .. }
             | Preview::Decrypted {
+                now: Some(path), ..
+            }
+            | Preview::Rendered {
                 now: Some(path), ..
             } => Some(path),
             _ => None,
@@ -126,7 +133,7 @@ impl Preview {
     fn is_diff(&self) -> bool {
         match self {
             Preview::Diff { .. } | Preview::Original { .. } | Preview::Chezmoi { .. } => true,
-            Preview::Decrypted { now, .. } => now.is_some(),
+            Preview::Decrypted { now, .. } | Preview::Rendered { now, .. } => now.is_some(),
             _ => false,
         }
     }
@@ -171,18 +178,22 @@ impl Preview {
             }
             Preview::AsUser { path, user } => user.with_rights(|| contents(path))?,
             Preview::Decrypted { source, keys, now } => {
-                let plain = keys.decrypt(source)?;
-                match now {
-                    Some(now) => diff_bytes(&plain, now)?,
-                    None => {
-                        let mut file = tempfile::NamedTempFile::new()?;
-                        file.write_all(&plain)?;
-                        contents(file.path())?
-                    }
-                }
+                show_bytes(&keys.decrypt(source)?, now.as_deref())?
             }
+            Preview::Rendered { old, now } => show_bytes(old, now.as_deref())?,
             Preview::Dconf(lines) => lines.clone(),
         })
+    }
+}
+
+fn show_bytes(plain: &[u8], now: Option<&Path>) -> Result<Vec<String>> {
+    match now {
+        Some(now) => diff_bytes(plain, now),
+        None => {
+            let mut file = tempfile::NamedTempFile::new()?;
+            file.write_all(plain)?;
+            contents(file.path())
+        }
     }
 }
 

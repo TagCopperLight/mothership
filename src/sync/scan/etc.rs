@@ -53,7 +53,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         let layer = fleet.layer(rel).map(str::to_owned);
         let item = match compare(fleet, rel, &path)? {
             Compare::Same => None,
-            Compare::Differs => Some(
+            Compare::Differs(rendered) => Some(
                 item(Change::Edited, "edited")
                     .with(Add::CopyEtc {
                         rels: vec![rel.clone()],
@@ -61,17 +61,17 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
                         layer: layer.clone(),
                     })
                     .reverting(Etc::Write(path.clone()))
-                    .showing(fleet_side(fleet, rel, Some(&path)))
+                    .showing(fleet_side(fleet, rel, rendered, Some(&path)))
                     .guessing_tracked(&path),
             ),
-            Compare::Missing => Some(
+            Compare::Missing(rendered) => Some(
                 item(Change::Removed, "deleted")
                     .with(Add::RemoveEtc {
                         rels: vec![rel.clone()],
                         layer,
                     })
                     .reverting(Etc::Write(path.clone()))
-                    .showing(fleet_side(fleet, rel, None)),
+                    .showing(fleet_side(fleet, rel, rendered, None)),
             ),
         };
         items.extend(item.map(|item| {
@@ -269,7 +269,13 @@ fn deleted_folder(dir: &Path, files: Vec<(PathBuf, Item)>) -> Result<Item> {
     })
 }
 
-fn fleet_side(fleet: &Fleet, rel: &Path, now: Option<&Path>) -> Preview {
+fn fleet_side(fleet: &Fleet, rel: &Path, rendered: Option<Vec<u8>>, now: Option<&Path>) -> Preview {
+    if let Some(old) = rendered {
+        return Preview::Rendered {
+            old,
+            now: now.map(Path::to_path_buf),
+        };
+    }
     let source = fleet.etc_source(rel);
     match (fleet.secret_etc.contains(rel), now) {
         (true, now) => Preview::Decrypted {
@@ -287,22 +293,24 @@ fn fleet_side(fleet: &Fleet, rel: &Path, now: Option<&Path>) -> Preview {
 
 enum Compare {
     Same,
-    Differs,
-    Missing,
+    Differs(Option<Vec<u8>>),
+    Missing(Option<Vec<u8>>),
 }
 
 fn compare(fleet: &Fleet, rel: &Path, path: &Path) -> Result<Compare> {
-    let same = if fleet.etc_is_link(rel)? {
+    let (same, rendered) = if fleet.etc_is_link(rel)? {
         let wanted = fs::read_link(fleet.etc_source(rel))?;
-        fs::read_link(path).map(|target| target == wanted)
+        (fs::read_link(path).map(|target| target == wanted), None)
     } else {
         let wanted = fleet.etc_contents(rel)?;
-        fs::read(path).map(|bytes| bytes == wanted)
+        let same = fs::read(path).map(|bytes| bytes == wanted);
+        let rendered = fleet.template_etc.contains(rel).then_some(wanted);
+        (same, rendered)
     };
     Ok(match same {
         Ok(true) => Compare::Same,
-        Ok(false) => Compare::Differs,
-        Err(e) if e.kind() == ErrorKind::NotFound => Compare::Missing,
+        Ok(false) => Compare::Differs(rendered),
+        Err(e) if e.kind() == ErrorKind::NotFound => Compare::Missing(rendered),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     })
 }

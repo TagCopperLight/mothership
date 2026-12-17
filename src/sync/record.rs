@@ -283,13 +283,13 @@ impl Record {
 }
 
 fn wanted(fleet: &Fleet, rel: &Path) -> Result<Option<String>> {
-    if !fleet.secret_etc.contains(rel) {
-        return hash(&fleet.etc_source(rel));
-    }
-    if !fleet.etc_open() {
+    if fleet.secret_etc.contains(rel) && !fleet.etc_open() {
         return Ok(None);
     }
-    Ok(Some(hash::md5(&fleet.etc_contents(rel)?)))
+    if fleet.secret_etc.contains(rel) || fleet.template_etc.contains(rel) {
+        return Ok(Some(hash::md5(&fleet.etc_contents(rel)?)));
+    }
+    hash(&fleet.etc_source(rel))
 }
 
 fn hash(path: &Path) -> Result<Option<String>> {

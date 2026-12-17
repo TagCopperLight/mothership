@@ -26,18 +26,33 @@ pub fn edit(
     shown: &Path,
     template: &str,
 ) -> Result<String> {
+    let disk = machine_text(&snapshot.path(root.user(), target)?)?;
+    let real = root.output(snapshot, &[OsStr::new("cat"), target.as_os_str()])?;
+    edit_with(shown, template, &disk, &real, |text| {
+        render(root, snapshot, text)
+    })
+}
+
+pub fn edit_with<F>(
+    shown: &Path,
+    template: &str,
+    disk: &str,
+    real: &[u8],
+    render: F,
+) -> Result<String>
+where
+    F: Fn(&str) -> Result<Vec<u8>>,
+{
     let shown = shown.display();
     if DELIMITERS.iter().any(|d| template.contains(d)) {
         bail!("{shown} sets its own template delimiters: edit it by hand");
     }
-    let disk = machine_text(&snapshot.path(root.user(), target)?)?;
     let lines: Vec<&str> = template.split('\n').collect();
     let plain = plain_lines(template).with_context(|| format!("reading {shown}"))?;
     let marker = Marker::new();
     let tagged = marker.tag(&lines, &plain);
-    let rendered = String::from_utf8(render(root, snapshot, &tagged.join("\n"))?)?;
+    let rendered = String::from_utf8(render(&tagged.join("\n"))?)?;
     let (text, owners) = marker.read(&tagged, &rendered);
-    let real = root.output(snapshot, &[OsStr::new("cat"), target.as_os_str()])?;
     if text.join("\n").as_bytes() != real {
         bail!("{shown} is a template mothership can't follow line by line: edit it by hand");
     }
@@ -48,7 +63,7 @@ pub fn edit(
         )
     };
     let edited = rewrite(&lines, &owners, &text, &disk_lines).ok_or_else(touches_actions)?;
-    if render(root, snapshot, &edited)? != disk.as_bytes() {
+    if render(&edited)? != disk.as_bytes() {
         return Err(touches_actions());
     }
     Ok(edited)

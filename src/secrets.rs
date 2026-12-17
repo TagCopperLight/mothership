@@ -37,6 +37,10 @@ impl Keys {
         self.0.push(key);
     }
 
+    pub fn first(&self) -> Option<&x25519::Identity> {
+        self.0.first()
+    }
+
     pub fn decrypt(&self, path: &Path) -> Result<Vec<u8>> {
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let opened = age::Decryptor::new_buffered(ArmoredReader::new(&bytes[..]))

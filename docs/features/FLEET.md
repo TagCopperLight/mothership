@@ -31,4 +31,4 @@ Each user's home comes from chezmoi, pointed at root's checked copy of the fleet
 
 ## Hardware
 
-Each hardware block of a type says what to look for (a CPU vendor, a GPU vendor, an ACPI id or a battery) and what it brings: packages, system services and `/etc` files. Mothership detects hardware on every scan and apply. Hardware no block names brings nothing. Home templates see the detected blocks and the machine's options, so a dotfile can differ by machine.
+Each hardware block of a type says what to look for (a CPU vendor, a GPU vendor, an ACPI id or a battery) and what it brings: packages, system services and `/etc` files. Mothership detects hardware on every scan and apply. Hardware no block names brings nothing. Home and `/etc` templates see the machine's name, type, detected blocks and options, so a file can differ by machine.
