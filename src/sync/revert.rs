@@ -404,9 +404,14 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mod
         .chain(&etc)
         .map(|change| change.path())
         .collect();
+    let restarted = match binaries.is_empty() {
+        true => Vec::new(),
+        false => release::apply::run(fleet, &binaries)?,
+    };
     let mut readers = fleet.readers(&changed);
     let timers = systemd::changed_timers(&changed);
     readers.extend(timers.iter().map(String::as_str));
+    readers.retain(|unit| !restarted.iter().any(|done| done == unit));
     readers.sort_unstable();
     readers.dedup();
     if !readers.is_empty() {
@@ -415,9 +420,6 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mod
             &[&["try-restart", "--"][..], &readers].concat(),
         )?;
         println!("Restarted {}, where running", readers.join(", "));
-    }
-    if !binaries.is_empty() {
-        release::apply::run(fleet, &binaries)?;
     }
     for unit in units {
         systemctl(&[], unit)?;

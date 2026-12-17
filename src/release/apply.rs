@@ -58,7 +58,7 @@ pub struct Units<'a> {
     pub pause: &'a dyn Fn(Duration),
 }
 
-pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
+pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<Vec<String>> {
     let units = Units {
         show: &|scope, units| match scope {
             Scope::System => systemd::show(units),
@@ -107,7 +107,7 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<()> {
         log::topic(level, &format!("programs/{name}"), &text);
     }
     state.save()?;
-    Ok(())
+    Ok(swapped.restarted)
 }
 
 fn said(previous: Option<&str>, version: &str, failure: Option<&str>) -> (Level, String) {
