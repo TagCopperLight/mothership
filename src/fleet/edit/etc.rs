@@ -4,6 +4,7 @@ use crate::{
         Fleet, Mode,
         homes::{self, Reader},
     },
+    home::template,
     secrets::{self, Storage},
     sync::preview::Seen,
     util::file,
@@ -21,10 +22,11 @@ use toml_edit::value;
 struct Copied {
     rel: PathBuf,
     dest: PathBuf,
-    other: PathBuf,
+    other: Option<PathBuf>,
     bytes: Vec<u8>,
     link: bool,
     mode: u32,
+    mode_storage: Storage,
 }
 
 pub fn copy(
@@ -63,6 +65,9 @@ fn read(fleet: &Fleet, path: &Path, rel: &Path, storage: Storage, seen: &Seen) -
             rel.display()
         );
     }
+    if fleet.template_etc.contains(rel) {
+        return read_template(fleet, path, rel, storage, seen);
+    }
     let clear = fleet.etc_dir(rel).join(rel);
     let mut sealed = clear.clone().into_os_string();
     sealed.push(secrets::AGE);
@@ -82,8 +87,8 @@ fn read(fleet: &Fleet, path: &Path, rel: &Path, storage: Storage, seen: &Seen) -
         bail!("{} is a link, which holds no secret", path.display());
     }
     let (dest, other) = match storage {
-        Storage::Clear => (clear, sealed),
-        Storage::Encrypted => (sealed, clear),
+        Storage::Clear => (clear, Some(sealed)),
+        Storage::Encrypted => (sealed, Some(clear)),
     };
     Ok(Copied {
         rel: rel.to_path_buf(),
@@ -92,6 +97,45 @@ fn read(fleet: &Fleet, path: &Path, rel: &Path, storage: Storage, seen: &Seen) -
         bytes,
         link,
         mode: meta.permissions().mode() & 0o7777,
+        mode_storage: storage,
+    })
+}
+
+fn read_template(
+    fleet: &Fleet,
+    path: &Path,
+    rel: &Path,
+    storage: Storage,
+    seen: &Seen,
+) -> Result<Copied> {
+    if storage == Storage::Encrypted {
+        bail!("etc/{} is a template: encrypt it by hand", rel.display());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    let bytes = file::content(path)?;
+    seen.check(path, &hash::sha256(&bytes))?;
+    if !meta.is_file() {
+        bail!("{} isn't a regular file", path.display());
+    }
+    let disk = String::from_utf8(bytes).context("the file on the machine isn't text")?;
+    let source = fleet.etc_source(rel);
+    let shown = source.strip_prefix(&fleet.dir).unwrap_or(&source);
+    let text =
+        fs::read_to_string(&source).with_context(|| format!("reading {}", source.display()))?;
+    let real = fleet.render_etc_template(&text)?;
+    let edited = template::edit_with(shown, &text, &disk, &real, |t| fleet.render_etc_template(t))?;
+    let mode_storage = match fleet.secret_etc.contains(rel) {
+        true => Storage::Encrypted,
+        false => Storage::Clear,
+    };
+    Ok(Copied {
+        rel: rel.to_path_buf(),
+        dest: source,
+        other: None,
+        bytes: edited.into_bytes(),
+        link: false,
+        mode: meta.permissions().mode() & 0o7777,
+        mode_storage,
     })
 }
 
@@ -106,7 +150,7 @@ fn write(fleet: &Fleet, file: &Copied, storage: Storage) -> Result<()> {
             &file.bytes,
             Mode::default_for(executable, Storage::Clear).0,
         )?;
-        let default = Mode::default_for(executable, storage);
+        let default = Mode::default_for(executable, file.mode_storage);
         let system_path = fleet.etc_system_path(&file.rel);
         let rel = file.rel.to_string_lossy().into_owned();
         let mode = file.mode;
@@ -125,7 +169,10 @@ fn write(fleet: &Fleet, file: &Copied, storage: Storage) -> Result<()> {
             Ok(())
         })?;
     }
-    if file::remove_if_found(&file.other)? && storage == Storage::Encrypted {
+    if let Some(other) = &file.other
+        && file::remove_if_found(other)?
+        && storage == Storage::Encrypted
+    {
         println!("  git history keeps the version in clear, so change it.");
     }
     Ok(())

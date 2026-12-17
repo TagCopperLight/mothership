@@ -23,7 +23,7 @@ A machine that may sign a folder also opens its secrets, so one that signs every
 ## Two forms of secret
 
 - **A whole file**, such as an SSH key: a `.age` file under the type's `etc/`, or a home file with chezmoi's `encrypted_` and `private_` prefixes. Apply writes it readable by its owner only.
-- **A value inside a config file**: the value sits in a `.secrets/` folder and a `private_` template inserts it.
+- **A value inside a config file**: the value sits in a `.secrets/` folder (under `etc/` or a user's `home/`) and a template inserts it, with `private_` on home templates and root-only permissions on `/etc` templates.
 
 A secret several homes or types need sits once in `shared/.secrets/`, encrypted for every list that links it. A new link opens nothing by itself: the next command that encrypts the secret again asks before adding the new list. `mothership secret` with several services writes such a secret and its links in one commit, and asks before replacing a value.
 

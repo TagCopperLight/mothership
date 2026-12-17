@@ -662,10 +662,14 @@ fn secrets_of(fleet: &Fleet, reader: &Reader) -> Result<Vec<Secret>> {
         Reader::Root(type_name) => {
             let type_dir = fleet::type_dir(&fleet.dir, type_name);
             for file in fleet::etc_files(&type_dir)? {
-                if file.storage == Storage::Encrypted {
+                if !file.template && file.storage == Storage::Encrypted {
                     let shown = Path::new(file::ETC).join(&file.rel).display().to_string();
                     all.push(secret(fleet, shown, file.source)?);
                 }
+            }
+            for path in fleet::etc_secrets(&type_dir)? {
+                let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
+                all.push(secret(fleet, shown, path)?);
             }
             for path in services::sealed(&type_dir)? {
                 let shown = path.strip_prefix(&fleet.dir)?.display().to_string();

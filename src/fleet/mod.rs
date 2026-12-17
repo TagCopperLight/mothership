@@ -53,6 +53,7 @@ pub struct Repo {
     pub etc_elsewhere: BTreeSet<PathBuf>,
     etc_layers: BTreeMap<PathBuf, String>,
     pub secret_etc: BTreeSet<PathBuf>,
+    pub template_etc: BTreeSet<PathBuf>,
     pub ignore: Ignore,
     pub profiles: Vec<Profile>,
     pub recovery: Option<Recipient>,
@@ -173,7 +174,8 @@ impl Fleet {
                     false
                 }
             };
-            let chezmoi = chezmoi::configured(&user, &chezmoi_config(&repo, profile, &user))?;
+            let chezmoi =
+                chezmoi::configured(&user, &chezmoi_config(&repo, &here.name, profile, &user))?;
             members.push(Member {
                 profile: profile.clone(),
                 user,
@@ -217,10 +219,34 @@ impl Fleet {
 
     pub fn etc_contents(&self, rel: &Path) -> Result<Vec<u8>> {
         let source = self.etc_source(rel);
+        if self.template_etc.contains(rel) {
+            let text = fs::read_to_string(&source)
+                .with_context(|| format!("reading {}", source.display()))?;
+            return self
+                .render_etc_template(&text)
+                .with_context(|| format!("rendering {}", source.display()));
+        }
         if self.secret_etc.contains(rel) {
             return self.root_keys.decrypt(&source);
         }
         fs::read(&source).with_context(|| format!("reading {}", source.display()))
+    }
+
+    pub fn render_etc_template(&self, template: &str) -> Result<Vec<u8>> {
+        let (hardware, options) = block_names(&self.blocks);
+        let source = self.type_dir.join(ETC_DIR);
+        let key = self.etc_open.then(|| self.root_keys.first()).flatten();
+        chezmoi::execute_template(
+            &chezmoi::EtcTemplate {
+                source: &source,
+                key,
+                machine: &self.name,
+                profile: &self.type_name,
+                hardware: &hardware,
+                options: &options,
+            },
+            template,
+        )
     }
 
     pub fn aur(&self) -> package::Aur<'_> {
@@ -299,15 +325,20 @@ impl Repo {
             .chain(system.options.values())
             .collect();
 
-        let (mut all, mut secret_etc) = (BTreeSet::new(), BTreeSet::new());
+        let (mut all, mut secret_etc, mut template_etc) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for file in etc_files(&type_dir)? {
             if file.storage == Storage::Encrypted {
                 secret_etc.insert(file.rel.clone());
             }
+            if file.template {
+                template_etc.insert(file.rel.clone());
+            }
             if !all.insert(file.rel.clone()) {
-                bail!("etc/{} is both in clear and encrypted", file.rel.display());
+                bail!("etc/{} is declared more than once", file.rel.display());
             }
         }
+        etc_secrets(&type_dir)?;
         check_etc_checks(&system, &all, &system_path)?;
         let mut owned = BTreeSet::new();
         for file in active
@@ -339,18 +370,24 @@ impl Repo {
         for name in system.include.clone() {
             let (layer, files) = load_layer(&dir, &name)
                 .with_context(|| format!("{} includes the layer {name}", system_path.display()))?;
-            for rel in files {
-                if !all.insert(rel.clone()) {
-                    let other = match etc_layers.get(&rel) {
+            for file in files {
+                if !all.insert(file.rel.clone()) {
+                    let other = match etc_layers.get(&file.rel) {
                         Some(other) => format!("the {other} layer"),
                         None => format!("the {device_type} type"),
                     };
                     bail!(
                         "etc/{} is both in {other} and in the {name} layer",
-                        rel.display()
+                        file.rel.display()
                     );
                 }
-                etc_layers.insert(rel, name.clone());
+                if file.storage == Storage::Encrypted {
+                    secret_etc.insert(file.rel.clone());
+                }
+                if file.template {
+                    template_etc.insert(file.rel.clone());
+                }
+                etc_layers.insert(file.rel, name.clone());
             }
             system.absorb(layer, &name)?;
         }
@@ -378,6 +415,7 @@ impl Repo {
             etc_elsewhere,
             etc_layers,
             secret_etc,
+            template_etc,
             ignore,
             profiles,
             recovery,
@@ -453,16 +491,20 @@ impl Repo {
 
     pub fn etc_source(&self, rel: &Path) -> PathBuf {
         let path = self.etc_dir(rel).join(rel);
-        if !self.secret_etc.contains(rel) {
+        let suffix = if self.template_etc.contains(rel) {
+            chezmoi::TEMPLATE
+        } else if self.secret_etc.contains(rel) {
+            secrets::AGE
+        } else {
             return path;
-        }
+        };
         let mut name = path.into_os_string();
-        name.push(secrets::AGE);
+        name.push(suffix);
         PathBuf::from(name)
     }
 
     pub fn etc_is_link(&self, rel: &Path) -> Result<bool> {
-        if self.secret_etc.contains(rel) {
+        if self.template_etc.contains(rel) || self.secret_etc.contains(rel) {
             return Ok(false);
         }
         Ok(fs::symlink_metadata(self.etc_source(rel))?.is_symlink())
@@ -551,7 +593,7 @@ pub fn layer_dir(fleet_dir: &Path, name: &str) -> PathBuf {
     fleet_dir.join(LAYERS).join(name)
 }
 
-fn load_layer(fleet_dir: &Path, name: &str) -> Result<(System, BTreeSet<PathBuf>)> {
+fn load_layer(fleet_dir: &Path, name: &str) -> Result<(System, Vec<EtcFile>)> {
     check_name(name)?;
     let dir = layer_dir(fleet_dir, name);
     let path = dir.join(SYSTEM_TOML);
@@ -566,17 +608,27 @@ fn load_layer(fleet_dir: &Path, name: &str) -> Result<(System, BTreeSet<PathBuf>
             path.display()
         );
     }
-    let mut files = BTreeSet::new();
+    if dir.join(ETC_DIR).join(homes::SECRETS).exists() {
+        bail!(
+            "{} holds secrets, which a layer can't hold: keep them in each type's etc/",
+            dir.join(ETC_DIR).join(homes::SECRETS).display()
+        );
+    }
+    let mut files = Vec::new();
+    let mut rels = BTreeSet::new();
     for file in etc_files(&dir)? {
-        if file.storage == Storage::Encrypted {
+        if !file.template && file.storage == Storage::Encrypted {
             bail!(
                 "{} is a secret, which a layer can't hold: keep it in each type's etc/",
                 file.source.display()
             );
         }
-        files.insert(file.rel);
+        if !rels.insert(file.rel.clone()) {
+            bail!("etc/{} is declared more than once", file.rel.display());
+        }
+        files.push(file);
     }
-    check_etc_checks(&system, &files, &path)?;
+    check_etc_checks(&system, &rels, &path)?;
     Ok((system, files))
 }
 
@@ -604,28 +656,70 @@ pub struct EtcFile {
     pub rel: PathBuf,
     pub source: PathBuf,
     pub storage: Storage,
+    pub template: bool,
 }
 
 pub fn etc_files(type_dir: &Path) -> Result<Vec<EtcFile>> {
     let dir = type_dir.join(ETC_DIR);
-    Ok(walk::files(&dir)?
-        .into_iter()
-        .map(|file| {
-            let source = dir.join(&file);
-            match file.to_str().and_then(|f| f.strip_suffix(secrets::AGE)) {
-                Some(rel) => EtcFile {
-                    rel: PathBuf::from(rel),
-                    source,
-                    storage: Storage::Encrypted,
-                },
-                None => EtcFile {
-                    rel: file,
-                    source,
-                    storage: Storage::Clear,
-                },
+    let secret_marker = format!("{}/", homes::SECRETS);
+    let mut out = Vec::new();
+    for file in walk::files(&dir)? {
+        if file.starts_with(homes::SECRETS) {
+            continue;
+        }
+        let source = dir.join(&file);
+        let item = if let Some(rel) = file.to_str().and_then(|f| f.strip_suffix(secrets::AGE)) {
+            EtcFile {
+                rel: PathBuf::from(rel),
+                source,
+                storage: Storage::Encrypted,
+                template: false,
             }
-        })
-        .collect())
+        } else if let Some(rel) = file
+            .to_str()
+            .and_then(|f| f.strip_suffix(chezmoi::TEMPLATE))
+        {
+            let text =
+                fs::read(&source).with_context(|| format!("reading {}", source.display()))?;
+            let storage = match String::from_utf8_lossy(&text).contains(&secret_marker) {
+                true => Storage::Encrypted,
+                false => Storage::Clear,
+            };
+            EtcFile {
+                rel: PathBuf::from(rel),
+                source,
+                storage,
+                template: true,
+            }
+        } else {
+            EtcFile {
+                rel: file,
+                source,
+                storage: Storage::Clear,
+                template: false,
+            }
+        };
+        out.push(item);
+    }
+    Ok(out)
+}
+
+pub fn etc_secrets(type_dir: &Path) -> Result<Vec<PathBuf>> {
+    let dir = type_dir.join(ETC_DIR).join(homes::SECRETS);
+    let mut out = Vec::new();
+    for rel in walk::files(&dir)? {
+        let path = dir.join(&rel);
+        if !rel.to_string_lossy().ends_with(secrets::AGE) {
+            bail!(
+                "{} isn't encrypted: etc/{}/ holds only {} files",
+                path.display(),
+                homes::SECRETS,
+                secrets::AGE
+            );
+        }
+        out.push(path);
+    }
+    Ok(out)
 }
 
 pub fn types(dir: &Path) -> Result<Vec<String>> {
@@ -728,7 +822,7 @@ impl Member {
     }
 
     pub fn chezmoi_config(&self, fleet: &Fleet) -> chezmoi::ChezmoiConfig {
-        chezmoi_config(fleet, &self.profile, &self.user)
+        chezmoi_config(fleet, &fleet.name, &self.profile, &self.user)
     }
 
     pub fn chezmoi_root(&self, fleet: &Fleet) -> chezmoi::Root {
@@ -740,25 +834,36 @@ impl Member {
     }
 }
 
-fn chezmoi_config(repo: &Repo, profile: &Profile, user: &User) -> chezmoi::ChezmoiConfig {
-    let published = |path: PathBuf| {
-        let rel = path
-            .strip_prefix(&repo.dir)
-            .expect("a profile lives in its fleet");
-        Path::new(sync::CURRENT).join(rel)
-    };
+fn block_names(blocks: &[Table]) -> (Vec<String>, Vec<String>) {
     let (mut hardware, mut options) = (Vec::new(), Vec::new());
-    for block in &repo.blocks {
+    for block in blocks {
         match block {
             Table::Hardware(name) => hardware.push(name.clone()),
             Table::Option(name) => options.push(name.clone()),
             Table::Top => {}
         }
     }
+    (hardware, options)
+}
+
+fn chezmoi_config(
+    repo: &Repo,
+    machine: &str,
+    profile: &Profile,
+    user: &User,
+) -> chezmoi::ChezmoiConfig {
+    let published = |path: PathBuf| {
+        let rel = path
+            .strip_prefix(&repo.dir)
+            .expect("a profile lives in its fleet");
+        Path::new(sync::CURRENT).join(rel)
+    };
+    let (hardware, options) = block_names(&repo.blocks);
     chezmoi::ChezmoiConfig {
         source: published(profile.home()),
         identity: secrets::key_path(user),
         recipients: recipients::list_path(&repo.type_name, &profile.name),
+        machine: machine.to_owned(),
         profile: repo.type_name.clone(),
         user: profile.name.clone(),
         hardware,

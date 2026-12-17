@@ -52,11 +52,12 @@ Trust box as server:
   A machines/box.toml
 Commit and push [y/N]? y
 Committed [0-9a-f]{12} Trust box as server (re)
-Coming from the fleet · 2
+Coming from the fleet · 3
   Packages
     + gamma            install
   Files
     + /etc/fleet.conf  create
+    + chezmoi          write its config  its config isn't the one mothership writes
 
 2 changed on this machine, for sudo mothership review
 ...
