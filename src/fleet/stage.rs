@@ -1,6 +1,7 @@
 use super::{
     checkout::{self, DIR, in_checkout, move_main, moved},
     git::{GIT_DIR, Git, short},
+    machines::{self, Machines},
     sync::{self, CHECKED, ORIGIN, Remote},
 };
 use crate::{
@@ -27,7 +28,9 @@ const STAGED: &str = "refs/mothership/staged";
 pub struct Stage {
     pub dir: PathBuf,
     base: String,
+    base_tree: String,
     accepted: String,
+    accepted_machines: Option<Machines>,
     index: tempfile::TempDir,
     kept: String,
 }
@@ -71,11 +74,14 @@ pub fn stage(prompt: &mut Prompt) -> Result<Option<Stage>> {
     }
     sync::extract(&git, &base, &dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    let base_tree = git.out(&["rev-parse", &format!("{base}^{{tree}}")])?;
     let stage = Stage {
         dir,
-        kept: git.out(&["rev-parse", &format!("{base}^{{tree}}")])?,
+        kept: base_tree.clone(),
+        base_tree,
         base,
         accepted,
+        accepted_machines: None,
         index: tempfile::TempDir::new()?,
     };
     stage.staged(&["read-tree", &stage.base])?;
@@ -84,14 +90,6 @@ pub fn stage(prompt: &mut Prompt) -> Result<Option<Stage>> {
 
 fn settle(git: &Git, accepted: &str, tip: &str, prompt: &mut Prompt) -> Result<Settle> {
     let range = format!("{accepted}..{tip}");
-    let count: usize = git
-        .out(&["rev-list", "--count", "--first-parent", &range])?
-        .parse()?;
-    println!(
-        "main holds {} after {}, the last one this machine accepts:",
-        style::count(count, "commit"),
-        short(accepted)
-    );
     let log = git.out(&[
         "log",
         "--first-parent",
@@ -99,6 +97,12 @@ fn settle(git: &Git, accepted: &str, tip: &str, prompt: &mut Prompt) -> Result<S
         "--format=  %h %an, %as: %s",
         &range,
     ])?;
+    let count = log.lines().count();
+    println!(
+        "main holds {} after {}, the last one this machine accepts:",
+        style::count(count, "commit"),
+        short(accepted)
+    );
     for line in log.lines() {
         println!("{}", style::clean(line));
     }
@@ -239,10 +243,18 @@ impl Stage {
         let why = match signer {
             None => Some("this machine signs nothing for the fleet".to_owned()),
             Some(signer) => {
-                let before = git.machines(&self.accepted)?;
-                sign::allowed(signer, &changed, &before, &git.machines(&tree)?)
-                    .err()
-                    .map(|e| format!("{e:#}"))
+                let machines_changed = changed.iter().any(|p| machines::named(p).is_some());
+                let check = if machines_changed {
+                    let before = match &self.accepted_machines {
+                        Some(m) => m,
+                        None => self.accepted_machines.insert(git.machines(&self.accepted)?),
+                    };
+                    sign::allowed(signer, &changed, before, &git.machines(&tree)?)
+                } else {
+                    let empty = Machines::default();
+                    sign::allowed(signer, &changed, &empty, &empty)
+                };
+                check.err().map(|e| format!("{e:#}"))
             }
         };
         let Some(why) = why else {
@@ -271,9 +283,7 @@ impl Stage {
     pub fn prepare(&self, who: &str, message: &str, key: &PrivateKey) -> Result<Option<Prepared>> {
         let git = Git::at(GIT_DIR);
         let tree = self.tree()?;
-        if self.base == self.accepted
-            && Some(&tree) == git.rev(&format!("{}^{{tree}}", self.base))?.as_ref()
-        {
+        if self.base == self.accepted && tree == self.base_tree {
             return Ok(None);
         }
         super::check_loads(&self.dir)

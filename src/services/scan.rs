@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -60,17 +60,37 @@ pub fn scan(
             .reverting(Action::Teardown),
         ));
     }
+    let has_private = super::private_images(fleet);
     for service in &fleet.services {
         items.extend(service_items(
             fleet,
             &places,
             service,
             state.services.get(&service.name),
+            has_private,
         )?);
     }
+    let has_running = state
+        .services
+        .values()
+        .any(|entry| !entry.running.is_empty());
+    let cached_addrs = match has_running {
+        true => Some(super::port::all_addresses()?),
+        false => None,
+    };
+    let lookup = |iface: &str| -> Result<Vec<std::net::IpAddr>> {
+        match &cached_addrs {
+            Some(map) => Ok(map.get(iface).cloned().unwrap_or_default()),
+            None => (places.lookup)(iface),
+        }
+    };
+    let mut binding_current: BTreeMap<&str, bool> = BTreeMap::new();
     for (name, entry) in &state.services {
         if !entry.running.is_empty() {
-            items.extend(binding_item(&places, name)?);
+            let bindings = deploy::binding_with(&places, name, &lookup)?;
+            let is_current = matches!(bindings.binding, Binding::Current);
+            binding_current.insert(name.as_str(), is_current);
+            items.extend(binding_item_from(name, bindings.binding));
         }
         if fleet.services.iter().any(|s| &s.name == name) {
             continue;
@@ -105,20 +125,31 @@ pub fn scan(
             .because("it holds what the machine produced: delete it yourself once done"),
         );
     }
-    match docker {
-        Some(docker) if docker.answers() => {
-            items.extend(containers(fleet, &state, &places, docker)?)
+    if let Some(docker) = docker {
+        match docker.containers() {
+            Ok(list) => items.extend(containers(
+                fleet,
+                &state,
+                &places,
+                docker,
+                list,
+                &binding_current,
+            )?),
+            Err(_) if !docker.answers() => {
+                if missing.is_empty() && !fleet.services.is_empty() {
+                    items.push(
+                        Item::new(
+                            Kind::Container,
+                            Change::Unreadable,
+                            "containers",
+                            "not scanned",
+                        )
+                        .noting("the services account's Docker doesn't answer"),
+                    );
+                }
+            }
+            Err(e) => return Err(e),
         }
-        Some(_) if missing.is_empty() && !fleet.services.is_empty() => items.push(
-            Item::new(
-                Kind::Container,
-                Change::Unreadable,
-                "containers",
-                "not scanned",
-            )
-            .noting("the services account's Docker doesn't answer"),
-        ),
-        _ => {}
     }
     Ok(items)
 }
@@ -158,8 +189,8 @@ fn unowned(places: &Places, owned: &BTreeSet<&str>) -> Result<Vec<PathBuf>> {
     Ok(left)
 }
 
-fn binding_item(places: &Places, name: &str) -> Result<Option<Item>> {
-    Ok(match deploy::binding(places, name)?.binding {
+fn binding_item_from(name: &str, binding: Binding) -> Option<Item> {
+    match binding {
         Binding::Current => None,
         Binding::Waiting(interface) => Some(waiting_item(name, &interface)),
         Binding::Stale(_) => Some(fleet_item(
@@ -167,7 +198,7 @@ fn binding_item(places: &Places, name: &str) -> Result<Option<Item>> {
                 .noting("an interface it faces has other addresses than the ones it listens on")
                 .reverting(Action::Start(name.to_owned())),
         )),
-    })
+    }
 }
 
 fn waiting_item(name: &str, interface: &str) -> Item {
@@ -215,8 +246,9 @@ fn service_items(
     places: &Places,
     service: &Service,
     entry: Option<&Deployed>,
+    has_private: bool,
 ) -> Result<Vec<Item>> {
-    let sealed = !service.secret_files()?.is_empty() || super::private_images(fleet);
+    let sealed = has_private || !service.secret_files()?.is_empty();
     if sealed && !fleet.etc_open() {
         return Ok(vec![Item::locked(Kind::Container, &service.name)]);
     }
@@ -232,15 +264,15 @@ fn service_items(
             .because("check the fleet's Recipes workflow if this lasts"),
         ]);
     }
-    let rendered = service.render(fleet.root_keys())?;
-    let fingerprint = deploy::fingerprint(service, &rendered);
-    let pins = service.pins();
     let Some(entry) = entry else {
         return Ok(vec![fleet_item(
             Item::new(Kind::Container, Change::Removed, &service.name, "new")
                 .reverting(Action::Deploy(service.name.clone())),
         )]);
     };
+    let rendered = service.render(fleet.root_keys())?;
+    let fingerprint = deploy::fingerprint(service, &rendered);
+    let pins = service.pins();
     let mut items = edited(places, &service.name, entry)?;
     if entry.update.is_some() {
         items.push(fleet_item(
@@ -314,7 +346,14 @@ fn edited(places: &Places, name: &str, entry: &Deployed) -> Result<Vec<Item>> {
         .collect())
 }
 
-fn containers(fleet: &Fleet, state: &State, places: &Places, docker: &Docker) -> Result<Vec<Item>> {
+fn containers(
+    fleet: &Fleet,
+    state: &State,
+    places: &Places,
+    docker: &Docker,
+    list: Vec<super::docker::Container>,
+    binding_current: &BTreeMap<&str, bool>,
+) -> Result<Vec<Item>> {
     let known: BTreeSet<&str> = fleet
         .services
         .iter()
@@ -323,7 +362,9 @@ fn containers(fleet: &Fleet, state: &State, places: &Places, docker: &Docker) ->
         .collect();
     let mut items = Vec::new();
     let mut up = BTreeSet::new();
-    for container in docker.containers()? {
+    let mut to_check = Vec::new();
+    let mut wanted_refs = Vec::new();
+    for container in list {
         if ["running", "restarting"].contains(&container.state.status.as_str()) {
             up.extend(container.project().map(str::to_owned));
         }
@@ -354,12 +395,18 @@ fn containers(fleet: &Fleet, state: &State, places: &Places, docker: &Docker) ->
         else {
             continue;
         };
-        let wanted = docker.image_id(&image.reference(pin))?;
-        if wanted.as_deref() != Some(container.image.as_str()) {
+        let reference = image.reference(pin);
+        wanted_refs.push(reference.clone());
+        to_check.push((shown, project.to_owned(), container.image, reference));
+    }
+    let image_ids = docker.image_ids(&wanted_refs)?;
+    for (shown, project, container_image, reference) in to_check {
+        let wanted = image_ids.get(&reference).map(String::as_str);
+        if wanted != Some(container_image.as_str()) {
             items.push(
                 Item::new(Kind::Container, Change::Edited, &shown, "another image")
-                    .noting(format!("{project} pins {}", image.reference(pin)))
-                    .reverting(Action::Deploy(project.to_owned()))
+                    .noting(format!("{project} pins {reference}"))
+                    .reverting(Action::Deploy(project))
                     .because("the probe or a fleet commit changes what a service runs"),
             );
         }
@@ -376,6 +423,9 @@ fn containers(fleet: &Fleet, state: &State, places: &Places, docker: &Docker) ->
     }
     for (name, entry) in &state.services {
         let current = || -> Result<bool> {
+            if let Some(&is_current) = binding_current.get(name.as_str()) {
+                return Ok(is_current);
+            }
             Ok(matches!(
                 deploy::binding(places, name)?.binding,
                 Binding::Current

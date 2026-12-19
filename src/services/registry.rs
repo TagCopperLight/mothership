@@ -197,17 +197,29 @@ impl Client {
         verified(response.ok(&format!("{image}@{digest}"))?.body, digest)
     }
 
+    #[cfg(test)]
     pub fn tags_from(&self, image: &str, pinned: &str) -> Result<Vec<String>> {
+        Ok(self.tags_from_with_digest(image, pinned)?.0)
+    }
+
+    pub fn tags_from_with_digest(
+        &self,
+        image: &str,
+        pinned: &str,
+    ) -> Result<(Vec<String>, Option<String>)> {
         let name = name(image);
         if name.host != GHCR {
-            return self.list(&name, image, None);
+            return Ok((self.list(&name, image, None)?, None));
         }
         let mut after = self.list(&name, image, Some(pinned))?;
-        if after.is_empty() && self.digest_if_any(image, pinned)?.is_none() {
-            return self.list(&name, image, None);
+        if after.is_empty() {
+            match self.digest_if_any(image, pinned)? {
+                None => return Ok((self.list(&name, image, None)?, None)),
+                Some(digest) => return Ok((vec![pinned.to_owned()], Some(digest))),
+            }
         }
         after.insert(0, pinned.to_owned());
-        Ok(after)
+        Ok((after, None))
     }
 
     fn list(&self, name: &Name, image: &str, after: Option<&str>) -> Result<Vec<String>> {

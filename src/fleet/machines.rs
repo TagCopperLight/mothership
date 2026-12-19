@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use ssh_key::PublicKey;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -282,13 +282,14 @@ impl Machines {
 
     pub fn recipients_of(&self, readers: &[Reader]) -> Vec<Recipient> {
         let mut all: Vec<Recipient> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for reader in readers {
             let folder = reader.dir(Path::new(""));
             for (name, entry) in &self.0 {
                 let signs = entry.signs.as_ref().filter(|reach| reach.covers(&folder));
                 let root = signs.and(entry.keys.age.as_deref());
                 for key in entry.opens(name, reader).into_iter().chain(root) {
-                    if !all.iter().any(|known| known.key == key) {
+                    if seen.insert(key) {
                         all.push(Recipient {
                             name: name.clone(),
                             key: key.to_owned(),

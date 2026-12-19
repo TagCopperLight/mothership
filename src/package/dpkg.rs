@@ -2,7 +2,8 @@ use super::{Archive, Backup, Distro, Origin, Package};
 use crate::{util::file, util::parallel, util::walk};
 use anyhow::{Context, Result, bail};
 use std::{
-    collections::{BTreeSet, HashMap},
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -39,6 +40,14 @@ const GROUP_TOOLS: [(&str, &[&str]); 2] = [
 ];
 
 pub fn load() -> Result<Vec<Package>> {
+    load_with(true)
+}
+
+pub fn load_meta() -> Result<Vec<Package>> {
+    load_with(false)
+}
+
+fn load_with(with_files: bool) -> Result<Vec<Package>> {
     let status = fs::read_to_string(STATUS).with_context(|| format!("reading {STATUS}"))?;
     let auto = file::read_if_any(Path::new(EXTENDED_STATES))?
         .map(|text| auto_installed(&text))
@@ -49,19 +58,49 @@ pub fn load() -> Result<Vec<Package>> {
         .transpose()
         .with_context(|| format!("reading {DIVERSIONS}"))?
         .unwrap_or_default();
-    let mut installed = Vec::new();
+    let info_files = match with_files {
+        true => info_entries()?,
+        false => HashSet::new(),
+    };
+    let mut installed: Vec<(String, Stanza<'_>)> = Vec::new();
     for stanza in stanzas(&status).with_context(|| format!("reading {STATUS}"))? {
         if stanza.field("Status").split_whitespace().nth(2) == Some("installed") {
-            installed.push(stanza);
+            let name = stanza.field("Package").to_owned();
+            installed.push((name, stanza));
         }
     }
-    installed.sort_by(|a, b| a.field("Package").cmp(b.field("Package")));
-    let mut packages = parallel::map(&installed, |stanza| {
-        package(stanza, &auto, &diversions)
-            .with_context(|| format!("reading {}'s entry in {STATUS}", stanza.field("Package")))
-    })?;
-    claim_written(&mut packages)?;
+    installed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let seed = Resolve::seeded()?;
+    let mut packages = parallel::map_with(
+        &installed,
+        || seed.clone(),
+        |resolve, (name, stanza)| {
+            package(
+                stanza,
+                &auto,
+                &diversions,
+                with_files.then_some(&info_files),
+                resolve,
+            )
+            .with_context(|| format!("reading {name}'s entry in {STATUS}"))
+        },
+    )?;
+    if with_files {
+        claim_written(&mut packages)?;
+    }
     Ok(packages)
+}
+
+fn info_entries() -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    for entry in fs::read_dir(INFO).with_context(|| format!("reading {INFO}"))? {
+        if let Some(name) = entry?.file_name().to_str()
+            && (name.ends_with(".list") || name.ends_with(".postinst"))
+        {
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names)
 }
 
 fn claim_written(packages: &mut [Package]) -> Result<()> {
@@ -70,7 +109,8 @@ fn claim_written(packages: &mut [Package]) -> Result<()> {
         file::read_if_any(Path::new(UCF_HASHES))?,
     ) {
         for (name, backup) in ucf(&registry, &hashes).context("reading ucf's records")? {
-            if let Some(package) = packages.iter_mut().find(|p| p.name == name) {
+            if let Ok(i) = packages.binary_search_by(|p| p.name.as_str().cmp(name.as_str())) {
+                let package = &mut packages[i];
                 package
                     .files
                     .push(backup.path.to_string_lossy().into_owned());
@@ -115,15 +155,30 @@ fn claim_written(packages: &mut [Package]) -> Result<()> {
             }
         }
     }
-    let owner: HashMap<String, usize> = packages
-        .iter()
-        .enumerate()
-        .flat_map(|(i, p)| p.files.iter().map(move |f| (f.clone(), i)))
-        .collect();
+    if claims.is_empty() {
+        return Ok(());
+    }
+    let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
     for (target, link) in claims {
-        if let Some(&i) = owner.get(&target) {
-            packages[i].files.push(link.to_string_lossy().into_owned());
+        wanted
+            .entry(target)
+            .or_default()
+            .push(link.to_string_lossy().into_owned());
+    }
+    let mut additions: Vec<(usize, Vec<String>)> = Vec::new();
+    for (i, package) in packages.iter().enumerate() {
+        let mut links = Vec::new();
+        for file in &package.files {
+            if let Some(found) = wanted.get(file) {
+                links.extend(found.iter().cloned());
+            }
         }
+        if !links.is_empty() {
+            additions.push((i, links));
+        }
+    }
+    for (i, links) in additions {
+        packages[i].files.extend(links);
     }
     Ok(())
 }
@@ -213,6 +268,8 @@ fn package(
     stanza: &Stanza,
     auto: &BTreeSet<(String, String)>,
     diversions: &Diversions,
+    info_files: Option<&HashSet<String>>,
+    resolve: &mut Resolve,
 ) -> Result<Package> {
     let name = stanza.required("Package")?.to_owned();
     let arch = stanza.required("Architecture")?;
@@ -232,6 +289,13 @@ fn package(
         }
     }
     let archive = format!("{name}_{}_{arch}.deb", version.replace(':', "%3a"));
+    let (files, groups) = match info_files {
+        Some(info_files) => (
+            files(&name, arch, diversions, info_files, resolve)?,
+            created_groups(&name, arch, info_files)?,
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     Ok(Package {
         description: stanza
             .field("Description")
@@ -242,11 +306,11 @@ fn package(
         explicit: !is_auto(auto, &name, arch),
         required: REQUIRED_PRIORITIES.contains(&stanza.field("Priority"))
             || stanza.field("Essential") == "yes",
-        files: files(&name, arch, diversions)?,
+        files,
         backups,
         depends,
         provides: names(stanza.field("Provides")),
-        groups: created_groups(&name, arch)?,
+        groups,
         archive: Archive {
             path: Path::new(CACHE).join(archive),
             distro: Distro::Debian,
@@ -272,22 +336,25 @@ fn split_conffile<'a>(text: &'a str, line: &str) -> Result<(&'a str, &'a str)> {
         .with_context(|| format!("a Conffiles line is malformed: {line}"))
 }
 
-fn info(name: &str, arch: &str, extension: &str) -> Option<PathBuf> {
+fn info(name: &str, arch: &str, extension: &str, entries: &HashSet<String>) -> Option<PathBuf> {
     [
         format!("{name}:{arch}.{extension}"),
         format!("{name}.{extension}"),
     ]
     .into_iter()
+    .find(|file| entries.contains(file))
     .map(|file| Path::new(INFO).join(file))
-    .find(|path| path.exists())
 }
 
-fn created_groups(name: &str, arch: &str) -> Result<Vec<String>> {
-    let Some(script) = info(name, arch, "postinst") else {
+fn created_groups(name: &str, arch: &str, entries: &HashSet<String>) -> Result<Vec<String>> {
+    let Some(script) = info(name, arch, "postinst", entries) else {
         return Ok(Vec::new());
     };
     let text =
         fs::read_to_string(&script).with_context(|| format!("reading {}", script.display()))?;
+    if !text.contains("addgroup") && !text.contains("groupadd") {
+        return Ok(Vec::new());
+    }
     Ok(script_groups(&text))
 }
 
@@ -335,52 +402,125 @@ fn is_written_out(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn files(name: &str, arch: &str, diversions: &Diversions) -> Result<Vec<String>> {
-    let list =
-        info(name, arch, "list").with_context(|| format!("{INFO} has no file list for {name}"))?;
+fn files(
+    name: &str,
+    arch: &str,
+    diversions: &Diversions,
+    entries: &HashSet<String>,
+    resolve: &mut Resolve,
+) -> Result<Vec<String>> {
+    let list = info(name, arch, "list", entries)
+        .with_context(|| format!("{INFO} has no file list for {name}"))?;
     let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
-    let mut resolve = Resolve::default();
     text.lines()
         .filter(|line| *line != "/.")
         .map(|line| resolve.listed(Path::new(diversions.of(line, name))))
         .collect()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Resolve {
-    dirs: HashMap<PathBuf, PathBuf>,
+    dirs: HashMap<String, String>,
+    last_raw: String,
+    last_resolved: String,
 }
 
 impl Resolve {
+    fn seeded() -> Result<Self> {
+        let mut resolve = Resolve::default();
+        resolve.dirs.insert("/".to_owned(), "/".to_owned());
+        if let Some(entries) = file::if_found(fs::read_dir("/"))? {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(key) = path.to_str()
+                    && let Ok(canon) = fs::canonicalize(&path)
+                    && let Some(val) = canon.to_str()
+                {
+                    resolve.dirs.insert(key.to_owned(), val.to_owned());
+                }
+            }
+        }
+        Ok(resolve)
+    }
+
     fn listed(&mut self, path: &Path) -> Result<String> {
-        let resolved = match path.parent().zip(path.file_name()) {
-            Some((dir, name)) => self.dir(dir)?.join(name),
-            None => path.to_path_buf(),
+        let raw = path.to_string_lossy();
+        let resolved = match raw.rsplit_once('/') {
+            Some(("", _)) | None => raw.into_owned(),
+            Some((dir, name)) => {
+                let base = if dir == self.last_raw {
+                    self.last_resolved.as_str()
+                } else {
+                    let resolved_dir = self.dir_str(dir)?.to_owned();
+                    self.last_raw.clear();
+                    self.last_raw.push_str(dir);
+                    self.last_resolved = resolved_dir;
+                    self.last_resolved.as_str()
+                };
+                let mut out = String::with_capacity(base.len() + 1 + name.len());
+                out.push_str(base);
+                if !base.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(name);
+                out
+            }
         };
-        let is_dir = file::if_found(fs::symlink_metadata(path))
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_some_and(|meta| meta.is_dir());
-        let text = resolved.to_string_lossy();
+        let is_dir = resolved.starts_with("/etc/")
+            && file::if_found(fs::symlink_metadata(path))
+                .with_context(|| format!("reading {}", path.display()))?
+                .is_some_and(|meta| meta.is_dir());
         Ok(if is_dir {
-            format!("{text}/")
+            let mut out = resolved;
+            out.push('/');
+            out
         } else {
-            text.into_owned()
+            resolved
         })
     }
 
-    fn dir(&mut self, dir: &Path) -> Result<&PathBuf> {
+    fn dir_str(&mut self, dir: &str) -> Result<&str> {
         if !self.dirs.contains_key(dir) {
-            let resolved = file::if_found(fs::canonicalize(dir))
-                .with_context(|| format!("reading {}", dir.display()))?
-                .unwrap_or_else(|| dir.to_path_buf());
-            self.dirs.insert(dir.to_path_buf(), resolved);
+            let resolved = self.resolve_dir(dir)?;
+            self.dirs.insert(dir.to_owned(), resolved);
         }
-        Ok(&self.dirs[dir])
+        Ok(self.dirs[dir].as_str())
+    }
+
+    fn resolve_dir(&mut self, dir: &str) -> Result<String> {
+        if dir.is_empty() || dir == "/" {
+            return Ok("/".to_owned());
+        }
+        if let Some((parent, name)) = dir.rsplit_once('/')
+            && !name.is_empty()
+            && name != "."
+            && name != ".."
+        {
+            let parent_key = if parent.is_empty() { "/" } else { parent };
+            let resolved_parent = self.dir_str(parent_key)?.to_owned();
+            let mut candidate = String::with_capacity(resolved_parent.len() + 1 + name.len());
+            candidate.push_str(&resolved_parent);
+            if !resolved_parent.ends_with('/') {
+                candidate.push('/');
+            }
+            candidate.push_str(name);
+            if let Some(meta) = file::if_found(fs::symlink_metadata(&candidate))
+                .with_context(|| format!("reading {candidate}"))?
+                && meta.is_dir()
+            {
+                return Ok(candidate);
+            }
+        }
+        let path = Path::new(dir);
+        Ok(file::if_found(fs::canonicalize(path))
+            .with_context(|| format!("reading {dir}"))?
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| dir.to_owned()))
     }
 }
 
 struct Stanza<'a> {
-    fields: Vec<(&'a str, String)>,
+    fields: Vec<(&'a str, Cow<'a, str>)>,
 }
 
 impl Stanza<'_> {
@@ -388,7 +528,7 @@ impl Stanza<'_> {
         self.fields
             .iter()
             .find(|(field, _)| *field == name)
-            .map_or("", |(_, value)| value)
+            .map_or("", |(_, value)| value.as_ref())
     }
 
     fn required(&self, name: &str) -> Result<&str> {
@@ -403,18 +543,19 @@ impl Stanza<'_> {
 fn stanzas(text: &str) -> Result<Vec<Stanza<'_>>> {
     let mut found = Vec::new();
     for block in text.split("\n\n").filter(|s| !s.trim().is_empty()) {
-        let mut fields: Vec<(&str, String)> = Vec::new();
+        let mut fields: Vec<(&str, Cow<'_, str>)> = Vec::new();
         for line in block.lines() {
             match (line.strip_prefix(' '), fields.last_mut()) {
                 (Some(more), Some((_, value))) => {
-                    value.push('\n');
-                    value.push_str(more);
+                    let owned = value.to_mut();
+                    owned.push('\n');
+                    owned.push_str(more);
                 }
                 _ => {
                     let (name, value) = line.split_once(':').with_context(|| {
                         format!("a line is neither a field nor more of one: {line}")
                     })?;
-                    fields.push((name, value.trim().to_owned()));
+                    fields.push((name, Cow::Borrowed(value.trim())));
                 }
             }
         }
@@ -449,8 +590,10 @@ fn auto_installed(text: &str) -> Result<BTreeSet<(String, String)>> {
 }
 
 fn is_auto(auto: &BTreeSet<(String, String)>, name: &str, arch: &str) -> bool {
-    auto.iter()
-        .any(|(n, a)| n == name && (a == arch || arch == "all"))
+    let start = (name.to_owned(), String::new());
+    auto.range(start..)
+        .take_while(|(n, _)| n == name)
+        .any(|(_, a)| a == arch || arch == "all")
 }
 
 pub fn shipped(archive: &Path, member: &Path) -> Result<Vec<u8>> {

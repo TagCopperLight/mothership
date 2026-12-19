@@ -60,10 +60,18 @@ pub fn enabled(dirs: &[&PathBuf], unit_dirs: &[PathBuf]) -> Result<BTreeSet<Stri
 }
 
 fn target(link: &Path) -> Result<Option<String>> {
-    if !link.is_symlink() {
-        return Ok(None);
-    }
-    let target = fs::read_link(link).with_context(|| format!("reading {}", link.display()))?;
+    let target = match fs::read_link(link) {
+        Ok(target) => target,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", link.display())),
+    };
     Ok(if is_mask(&target) {
         None
     } else {
@@ -95,13 +103,18 @@ pub fn is_enablement(path: &Path) -> bool {
     let in_unit_dir = path
         .parent()
         .is_some_and(|dir| dir == Path::new(SYSTEM_DIRS[0]) || dir.ends_with(HOME_UNITS));
-    let is_alias = fs::read_link(path).is_ok_and(|target| {
+    if !in_unit_dir {
+        return false;
+    }
+    if is_dependency_name(path) {
+        return true;
+    }
+    fs::read_link(path).is_ok_and(|target| {
         !is_mask(&target)
             && target
                 .file_name()
                 .is_some_and(|t| Some(t) != path.file_name())
-    });
-    in_unit_dir && (is_dependency_name(path) || is_alias)
+    })
 }
 
 pub fn changed_timers(changed: &[&Path]) -> Vec<String> {
@@ -217,9 +230,12 @@ fn show_with(scope: &[&str], units: &[&str]) -> Result<Vec<Shown>> {
 
 fn user_running(user: &User) -> Result<bool> {
     let unit = format!("user@{}.service", user.uid);
-    Ok(show(&[unit.as_str()])?
-        .into_iter()
-        .any(|shown| shown.active == "active"))
+    let out = cmd::stdout(
+        cmd::As::Root,
+        "systemctl",
+        &["show", "--property=ActiveState", "--", unit.as_str()],
+    )?;
+    Ok(out.lines().any(|line| line == "ActiveState=active"))
 }
 
 pub fn restart(units: &[&str]) -> Result<()> {

@@ -111,16 +111,26 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
     let _lock = wait_for_lock()?;
     package::aur::NoPassword::remove_leftover()?;
-    if !matches!(command, Command::Install) {
-        checkout::require_admin_sudo()?;
-    }
+    let admin = if !matches!(command, Command::Install) {
+        let admin = checkout::admin()?;
+        checkout::require_sudo(&admin)?;
+        Some(admin)
+    } else {
+        None
+    };
     let remote = match command {
         Command::Apply | Command::Review | Command::Commit => Some(Remote::Fetch),
         Command::Install | Command::Recovery => None,
         _ => Some(Remote::Skip),
     };
     let refused = match remote {
-        Some(remote) => fleet_sync::sync(&checkout::admin()?, remote)?.refused,
+        Some(remote) => {
+            let admin = match admin {
+                Some(admin) => admin,
+                None => checkout::admin()?,
+            };
+            fleet_sync::sync(&admin, remote)?.refused
+        }
         None => None,
     };
     if let Some(commit) = &refused
@@ -184,14 +194,22 @@ fn poll(mode: Poll) -> anyhow::Result<()> {
         },
     };
     package::aur::NoPassword::remove_leftover()?;
-    checkout::require_admin_sudo()?;
     let admin = checkout::admin()?;
-    let due = match mode {
-        Poll::Apply => sync::automatic::current(&admin)?,
-        Poll::Run | Poll::Trigger => match sync::automatic::due(&admin)? {
-            Some(due) => due,
-            None => return Ok(()),
-        },
+    checkout::require_sudo(&admin)?;
+    if matches!(mode, Poll::Apply) {
+        let mut due = sync::automatic::pending()?;
+        let applied = fleet_sync::sync(&admin, Remote::Fetch).and_then(|synced| {
+            due.set_remote(fleet::git::Git::at(fleet::git::GIT_DIR).rev(fleet_sync::ORIGIN)?);
+            if let Some(commit) = &synced.refused {
+                print_refused(commit);
+            }
+            sync::apply::unattended()
+        });
+        due.finish(&applied)?;
+        return applied;
+    }
+    let Some(due) = sync::automatic::due(&admin)? else {
+        return Ok(());
     };
     if matches!(mode, Poll::Trigger) {
         drop(lock);

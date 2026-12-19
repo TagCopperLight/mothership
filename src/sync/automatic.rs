@@ -130,6 +130,19 @@ pub struct Due {
     remote: Option<String>,
 }
 
+pub fn pending() -> Result<Due> {
+    let state: State = file::read_json(Path::new(STATE))?;
+    let boot = std::fs::read_to_string(BOOT_ID)
+        .with_context(|| format!("reading {BOOT_ID}"))?
+        .trim()
+        .to_owned();
+    Ok(Due {
+        state,
+        boot,
+        remote: None,
+    })
+}
+
 pub fn current(admin: &User) -> Result<Due> {
     let mut state: State = file::read_json(Path::new(STATE))?;
     let boot = std::fs::read_to_string(BOOT_ID)
@@ -178,6 +191,12 @@ pub fn start_apply() -> Result<()> {
 }
 
 impl Due {
+    pub fn set_remote(&mut self, remote: Option<String>) {
+        if remote.is_some() {
+            self.remote = remote;
+        }
+    }
+
     pub fn finish(mut self, applied: &Result<()>) -> Result<()> {
         self.state.boot = self.boot;
         if self.remote.is_some() {

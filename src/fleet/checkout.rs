@@ -77,7 +77,31 @@ pub fn author(admin: &User) -> Result<String> {
 }
 
 pub fn author_if_set(admin: &User) -> Result<Option<String>> {
-    author_from(|key| git_config(As::User(admin), &["-C", DIR, "config", key]))
+    let out = cmd::bytes_allowing_exit(
+        As::User(admin),
+        "git",
+        &["-C", DIR, "config", "--get-regexp", "^user\\.(name|email)$"],
+        1,
+    )?;
+    let text = String::from_utf8(out)?;
+    let (mut name, mut email) = (None, None);
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("user.name ") {
+            let value = value.trim();
+            if !value.is_empty() {
+                name = Some(value.to_owned());
+            }
+        } else if let Some(value) = line.strip_prefix("user.email ") {
+            let value = value.trim();
+            if !value.is_empty() {
+                email = Some(value.to_owned());
+            }
+        }
+    }
+    Ok(match (name, email) {
+        (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+        _ => None,
+    })
 }
 
 pub fn author_from(read: impl Fn(&str) -> Result<Option<String>>) -> Result<Option<String>> {

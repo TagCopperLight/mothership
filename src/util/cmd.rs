@@ -3,9 +3,11 @@ use anyhow::{Context, Result, bail};
 use std::{
     ffi::OsStr,
     io::{self, Read, Write},
-    os::unix::process::CommandExt,
-    process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio},
-    sync::mpsc,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -141,9 +143,18 @@ fn capture<S: AsRef<OsStr>>(
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("running {program}"))?;
-    let writer = input.map(|bytes| feed(&mut child, bytes));
-    let finished = finish(child, limit, Sink::Keep);
-    let written = writer.map(|w| w.join().expect("the writing thread doesn't panic"));
+    let (finished, written) = match input {
+        Some(bytes) => {
+            let stdin = child.stdin.take().expect("stdin is piped");
+            thread::scope(|s| {
+                let writer = s.spawn(move || write_stdin(stdin, bytes));
+                let finished = finish(child, limit, Sink::Keep);
+                let written = writer.join().expect("the writing thread doesn't panic");
+                (finished, Some(written))
+            })
+        }
+        None => (finish(child, limit, Sink::Keep), None),
+    };
     let (status, out, err) = finished?;
     if !status.success() && status.code() != also_ok {
         bail!(
@@ -179,27 +190,28 @@ pub fn with_input<S: AsRef<OsStr>>(who: As, program: &str, args: &[S], input: &[
     let mut cmd = who.command(program, args);
     cmd.stdin(Stdio::piped());
     let mut child = spawn(cmd, program)?;
-    let writer = feed(&mut child, input);
-    let (status, ..) = finish(child, who.limit(USER_RUN_LIMIT), Sink::Show)?;
-    let written = writer.join().expect("the writing thread doesn't panic");
+    let stdin = child.stdin.take().expect("stdin is piped");
+    let (finished, written) = thread::scope(|s| {
+        let writer = s.spawn(move || write_stdin(stdin, input));
+        let finished = finish(child, who.limit(USER_RUN_LIMIT), Sink::Show);
+        let written = writer.join().expect("the writing thread doesn't panic");
+        (finished, written)
+    });
+    let (status, ..) = finished?;
     if !status.success() {
         bail!("{program} {} failed", shown(args));
     }
     written.with_context(|| format!("writing to {program}"))
 }
 
-fn feed(child: &mut Child, input: &[u8]) -> thread::JoinHandle<io::Result<()>> {
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let input = input.to_vec();
-    thread::spawn(move || {
-        unsafe {
-            let mut pipe: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut pipe);
-            libc::sigaddset(&mut pipe, libc::SIGPIPE);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &pipe, std::ptr::null_mut());
-        }
-        stdin.write_all(&input)
-    })
+fn write_stdin(mut stdin: std::process::ChildStdin, input: &[u8]) -> io::Result<()> {
+    unsafe {
+        let mut pipe: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut pipe);
+        libc::sigaddset(&mut pipe, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &pipe, std::ptr::null_mut());
+    }
+    stdin.write_all(input)
 }
 
 pub fn status<S: AsRef<OsStr>>(command: Command, program: &str, args: &[S]) -> Result<()> {
@@ -235,10 +247,65 @@ enum Sink {
     Keep,
 }
 
-enum Chunk {
-    Out(Vec<u8>),
-    Err(Vec<u8>),
-    Closed,
+fn set_nonblock(fd: RawFd) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+fn open_pidfd(pid: u32) -> Option<OwnedFd> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int;
+    if fd >= 0 {
+        Some(unsafe { OwnedFd::from_raw_fd(fd) })
+    } else {
+        None
+    }
+}
+
+fn drain_pipe(
+    reader: &mut dyn Read,
+    sink: Sink,
+    to_err: bool,
+    keep: &mut Vec<u8>,
+    shown: &mut Vec<u8>,
+) -> bool {
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                if let Sink::Show = sink {
+                    show_lines(shown, to_err, true);
+                }
+                return false;
+            }
+            Ok(n) => {
+                let bytes = &buf[..n];
+                match sink {
+                    Sink::Keep => keep.extend_from_slice(bytes),
+                    Sink::Show => {
+                        shown.extend_from_slice(bytes);
+                        show_lines(shown, to_err, false);
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+            Err(e) => {
+                let message = format!("\nreading the command's output failed: {e}\n");
+                match sink {
+                    Sink::Keep => keep.extend_from_slice(message.as_bytes()),
+                    Sink::Show => {
+                        shown.extend_from_slice(message.as_bytes());
+                        show_lines(shown, true, true);
+                    }
+                }
+                return false;
+            }
+        }
+    }
 }
 
 fn finish(
@@ -246,80 +313,121 @@ fn finish(
     limit: Option<Duration>,
     sink: Sink,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-    let (tx, chunks) = mpsc::channel();
-    let mut open = 0;
-    if let Some(pipe) = child.stdout.take() {
-        read_pipe(Pipe::Out(pipe), sink, tx.clone());
-        open += 1;
-    }
-    if let Some(pipe) = child.stderr.take() {
-        read_pipe(Pipe::Err(pipe), sink, tx.clone());
-        open += 1;
-    }
-    drop(tx);
     let pid = child.id();
-    let (done, exited) = mpsc::channel();
-    thread::spawn(move || done.send(child.wait()));
-    let status = match limit {
-        None => exited.recv()?,
-        Some(limit) => match exited.recv_timeout(limit) {
-            Ok(status) => status,
-            Err(_) => {
-                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
-                bail!("it took longer than {} s", limit.as_secs());
+    let mut pidfd = open_pidfd(pid);
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    if let Some(p) = &stdout {
+        set_nonblock(p.as_raw_fd());
+    }
+    if let Some(p) = &stderr {
+        set_nonblock(p.as_raw_fd());
+    }
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut shown_out = Vec::new();
+    let mut shown_err = Vec::new();
+    let deadline = limit.map(|l| Instant::now() + l);
+    let mut status: Option<ExitStatus> = None;
+    let mut drain_until: Option<Instant> = None;
+
+    loop {
+        if let Some(s) = status {
+            if stdout.is_none() && stderr.is_none() {
+                return Ok((s, out, err));
             }
-        },
-    }?;
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let drained = Instant::now() + DRAIN_AFTER_EXIT;
-    while open > 0 {
-        match chunks.recv_timeout(drained.saturating_duration_since(Instant::now())) {
-            Ok(Chunk::Out(bytes)) => out.extend(bytes),
-            Ok(Chunk::Err(bytes)) => err.extend(bytes),
-            Ok(Chunk::Closed) => open -= 1,
-            Err(_) => break,
+        } else if let Some(found) = child.try_wait()? {
+            status = Some(found);
+            pidfd = None;
+            drain_until = Some(Instant::now() + DRAIN_AFTER_EXIT);
+        }
+
+        if let Some(ref mut p) = stdout
+            && !drain_pipe(p, sink, false, &mut out, &mut shown_out)
+        {
+            stdout = None;
+        }
+        if let Some(ref mut p) = stderr
+            && !drain_pipe(p, sink, true, &mut err, &mut shown_err)
+        {
+            stderr = None;
+        }
+
+        if let Some(s) = status {
+            if stdout.is_none() && stderr.is_none() {
+                return Ok((s, out, err));
+            }
+            if drain_until.is_some_and(|until| Instant::now() >= until) {
+                if let Sink::Show = sink {
+                    show_lines(&mut shown_out, false, true);
+                    show_lines(&mut shown_err, true, true);
+                }
+                return Ok((s, out, err));
+            }
+        } else if let (Some(limit), Some(end)) = (limit, deadline)
+            && Instant::now() >= end
+        {
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            bail!("it took longer than {} s", limit.as_secs());
+        }
+
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        }; 3];
+        let mut nfds = 0usize;
+        if let Some(p) = &stdout {
+            fds[nfds] = libc::pollfd {
+                fd: p.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            nfds += 1;
+        }
+        if let Some(p) = &stderr {
+            fds[nfds] = libc::pollfd {
+                fd: p.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            nfds += 1;
+        }
+        if let Some(p) = &pidfd {
+            fds[nfds] = libc::pollfd {
+                fd: p.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            nfds += 1;
+        }
+
+        let timeout_ms: libc::c_int = if let Some(until) = drain_until {
+            let rem = until.saturating_duration_since(Instant::now());
+            rem.as_millis().min(libc::c_int::MAX as u128) as libc::c_int
+        } else if let Some(end) = deadline {
+            let rem = end.saturating_duration_since(Instant::now());
+            let capped = if pidfd.is_none() {
+                rem.min(Duration::from_millis(10))
+            } else {
+                rem
+            };
+            capped.as_millis().min(libc::c_int::MAX as u128) as libc::c_int
+        } else if pidfd.is_some() {
+            -1
+        } else {
+            10
+        };
+
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e.into());
+            }
         }
     }
-    Ok((status, out, err))
-}
-
-enum Pipe {
-    Out(ChildStdout),
-    Err(ChildStderr),
-}
-
-fn read_pipe(pipe: Pipe, sink: Sink, tx: mpsc::Sender<Chunk>) {
-    thread::spawn(move || {
-        let (mut reader, to_err): (Box<dyn Read + Send>, bool) = match pipe {
-            Pipe::Out(pipe) => (Box::new(pipe), false),
-            Pipe::Err(pipe) => (Box::new(pipe), true),
-        };
-        let mut shown = Vec::new();
-        let mut buf = [0u8; 8192];
-        loop {
-            let n = match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    let message = format!("\nreading the command's output failed: {e}\n");
-                    let _ = tx.send(Chunk::Err(message.into_bytes()));
-                    break;
-                }
-            };
-            let bytes = &buf[..n];
-            match sink {
-                Sink::Keep if to_err => drop(tx.send(Chunk::Err(bytes.to_vec()))),
-                Sink::Keep => drop(tx.send(Chunk::Out(bytes.to_vec()))),
-                Sink::Show => {
-                    shown.extend_from_slice(bytes);
-                    show_lines(&mut shown, to_err, false);
-                }
-            }
-        }
-        show_lines(&mut shown, to_err, true);
-        let _ = tx.send(Chunk::Closed);
-    });
 }
 
 fn show_lines(pending: &mut Vec<u8>, to_err: bool, all: bool) {
@@ -330,6 +438,9 @@ fn show_lines(pending: &mut Vec<u8>, to_err: bool, all: bool) {
             None => return,
         },
     };
+    if end == 0 {
+        return;
+    }
     let text: String = String::from_utf8_lossy(&pending[..end])
         .split_inclusive(['\n', '\r'])
         .map(|line| {

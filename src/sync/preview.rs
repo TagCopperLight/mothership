@@ -12,13 +12,13 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     ffi::OsStr,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
 };
 
 const SNIFF: usize = 8 * 1024;
@@ -67,11 +67,14 @@ pub enum Preview {
 }
 
 #[derive(Default)]
-pub struct Seen(RefCell<BTreeMap<PathBuf, String>>);
+pub struct Seen(Mutex<BTreeMap<PathBuf, String>>);
 
 impl Seen {
     fn keep(&self, path: &Path, digest: String) {
-        self.0.borrow_mut().insert(path.to_path_buf(), digest);
+        self.0
+            .lock()
+            .expect("seen lock not poisoned")
+            .insert(path.to_path_buf(), digest);
     }
 
     fn keep_file(&self, path: &Path) -> Result<()> {
@@ -80,7 +83,14 @@ impl Seen {
     }
 
     pub fn check(&self, path: &Path, now: &str) -> Result<()> {
-        if self.0.borrow().get(path).map(String::as_str) != Some(now) {
+        if self
+            .0
+            .lock()
+            .expect("seen lock not poisoned")
+            .get(path)
+            .map(String::as_str)
+            != Some(now)
+        {
             bail!("it changed since it was shown: pass, then review it again");
         }
         Ok(())
@@ -190,9 +200,10 @@ fn show_bytes(plain: &[u8], now: Option<&Path>) -> Result<Vec<String>> {
     match now {
         Some(now) => diff_bytes(plain, now),
         None => {
-            let mut file = tempfile::NamedTempFile::new()?;
-            file.write_all(plain)?;
-            contents(file.path())
+            if plain[..plain.len().min(SNIFF)].contains(&0) {
+                return Ok(vec![format!("binary file, {} bytes", plain.len())]);
+            }
+            Ok(lines(&String::from_utf8_lossy(plain)))
         }
     }
 }
@@ -210,14 +221,24 @@ fn contents(path: &Path) -> Result<Vec<String>> {
     if meta.is_dir() {
         return files(path, &walk::files(path)?);
     }
-    let mut head = Vec::new();
-    fs::File::open(path)?
-        .take(SNIFF as u64)
-        .read_to_end(&mut head)?;
-    if head.contains(&0) {
+    let mut file = fs::File::open(path)?;
+    let mut head = [0u8; SNIFF];
+    let mut read_head = 0;
+    while read_head < SNIFF {
+        match file.read(&mut head[read_head..])? {
+            0 => break,
+            n => read_head += n,
+        }
+    }
+    if head[..read_head].contains(&0) {
         return Ok(vec![format!("binary file, {} bytes", meta.len())]);
     }
-    Ok(lines(&String::from_utf8_lossy(&fs::read(path)?)))
+    let mut all = Vec::with_capacity(meta.len().min(1 << 20) as usize);
+    all.extend_from_slice(&head[..read_head]);
+    if read_head == SNIFF {
+        file.read_to_end(&mut all)?;
+    }
+    Ok(lines(&String::from_utf8_lossy(&all)))
 }
 
 fn files(dir: &Path, rels: &[PathBuf]) -> Result<Vec<String>> {

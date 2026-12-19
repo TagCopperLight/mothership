@@ -325,7 +325,7 @@ fn chezmoi_add(
 ) -> Result<Vec<OwnerOnly>> {
     let args = [OsStr::new("add"), path.as_os_str()];
     if storage == Storage::Clear {
-        root.output(snapshot, &args)?;
+        root.run_plain(snapshot, &args)?;
         return Ok(Vec::new());
     }
     if !member.open {

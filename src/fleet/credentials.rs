@@ -10,7 +10,7 @@ use std::{
 
 pub const DIR: &str = "credentials";
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Host {
     GitHub,
     Ghcr,
@@ -64,32 +64,53 @@ struct Sources {
     releases: BTreeMap<String, Release>,
 }
 
-fn private_releases(path: &Path) -> Result<bool> {
-    Ok(read_toml::<Sources>(path)?
-        .releases
-        .values()
-        .any(|release| release.private))
+#[derive(Deserialize)]
+struct PrivateService {
+    #[serde(default)]
+    images: BTreeMap<String, PrivateImage>,
+}
+
+#[derive(Deserialize)]
+struct PrivateImage {
+    #[serde(default)]
+    private: bool,
+}
+
+fn private_releases(sources: &Sources) -> bool {
+    sources.releases.values().any(|release| release.private)
 }
 
 fn uses(fleet_dir: &Path, type_name: &str, host: Host) -> Result<bool> {
     let dir = type_dir(fleet_dir, type_name);
     match host {
         Host::GitHub => {
-            let system = dir.join(SYSTEM_TOML);
-            if private_releases(&system)? {
+            let sources = read_toml::<Sources>(&dir.join(SYSTEM_TOML))?;
+            if private_releases(&sources) {
                 return Ok(true);
             }
-            for layer in read_toml::<Sources>(&system)?.include {
-                if private_releases(&layer_dir(fleet_dir, &layer).join(SYSTEM_TOML))? {
+            for layer in sources.include {
+                let layer_sources =
+                    read_toml::<Sources>(&layer_dir(fleet_dir, &layer).join(SYSTEM_TOML))?;
+                if private_releases(&layer_sources) {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
-        Host::Ghcr => Ok(services::load(&dir)?
-            .iter()
-            .flat_map(|service| service.images.values())
-            .any(|image| image.private)),
+        Host::Ghcr => {
+            let services_dir = dir.join(services::SERVICES);
+            for folder in crate::util::walk::children(&services_dir)? {
+                let path = folder.join(services::SERVICE_TOML);
+                if !path.is_file() {
+                    continue;
+                }
+                let parsed: PrivateService = read_toml(&path)?;
+                if parsed.images.values().any(|image| image.private) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
     }
 }
 

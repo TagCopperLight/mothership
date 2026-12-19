@@ -16,7 +16,7 @@ pub fn sha256_file(path: &Path) -> Result<Option<String>> {
         return Ok(None);
     };
     let mut digest = Sha256::new();
-    let mut chunk = vec![0; 1 << 16];
+    let mut chunk = [0u8; 1 << 16];
     loop {
         match file.read(&mut chunk)? {
             0 => return Ok(Some(hex(&digest.finalize()))),
@@ -25,8 +25,29 @@ pub fn sha256_file(path: &Path) -> Result<Option<String>> {
     }
 }
 
+pub fn md5_file(path: &Path) -> Result<Option<String>> {
+    let Some(mut file) = crate::util::file::if_found(fs::File::open(path))? else {
+        return Ok(None);
+    };
+    let mut digest = Md5::new();
+    let mut chunk = [0u8; 1 << 16];
+    loop {
+        match file.read(&mut chunk)? {
+            0 => return Ok(Some(hex(&digest.finalize()))),
+            read => digest.update(&chunk[..read]),
+        }
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
 fn hex(digest: &[u8]) -> String {
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 pub struct Fields(Sha256);

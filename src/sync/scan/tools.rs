@@ -11,11 +11,7 @@ use crate::{
     util::walk,
 };
 use anyhow::{Context, Result};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    thread,
-};
+use std::{collections::BTreeMap, path::Path, thread};
 use strum::IntoEnumIterator;
 
 pub fn scan(member: &Member) -> Result<Vec<Item>> {
@@ -23,16 +19,17 @@ pub fn scan(member: &Member) -> Result<Vec<Item>> {
     let tools = &member.config.tools;
     let mut items: Vec<Item> = thread::scope(|s| {
         let handles: Vec<_> = Manager::iter()
-            .filter_map(|manager| {
-                let has = crate::home::tools::has(user, manager);
-                (has || !tools.of(manager).is_empty()).then(|| {
-                    s.spawn(move || {
-                        let installed = match has {
-                            true => installed(user, manager)?,
-                            false => BTreeMap::new(),
-                        };
-                        Ok(compare(tools, manager, &installed))
-                    })
+            .map(|manager| {
+                s.spawn(move || {
+                    let has = crate::home::tools::has(user, manager);
+                    if !has && tools.of(manager).is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let installed = match has {
+                        true => installed(user, manager)?,
+                        false => BTreeMap::new(),
+                    };
+                    Ok(compare(tools, manager, &installed))
                 })
             })
             .collect();
@@ -150,7 +147,7 @@ fn installed(user: &User, manager: Manager) -> Result<BTreeMap<String, Source>> 
             &["install", "--list"],
         )?)),
         Manager::Uv => {
-            let dir = PathBuf::from(cmd::stdout(who, "uv", &["tool", "dir"])?.trim());
+            let dir = user.home.join(".local/share/uv/tools");
             user.with_rights(|| uv_tools(&dir))
         }
         Manager::Bun => {

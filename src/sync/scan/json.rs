@@ -39,10 +39,13 @@ struct Offered {
 impl<'a> State<'a> {
     pub fn of(report: &'a Report, commit: &'a str) -> Result<Self> {
         let fleet = &report.fleet;
+        let previews =
+            crate::util::parallel::map(&report.shown, |item| Ok(item.preview.lines(&item.seen)))?;
         let items: Vec<ItemState> = report
             .shown
             .iter()
-            .map(|item| ItemState {
+            .zip(previews)
+            .map(|(item, preview)| ItemState {
                 section: item.section,
                 area: item.kind.area().title(),
                 kind: item.kind.name(),
@@ -52,7 +55,7 @@ impl<'a> State<'a> {
                 detail: item.verb(),
                 note: &item.note,
                 secret: item.shows_secret(),
-                preview: item.preview.lines(&item.seen),
+                preview,
                 answers: offered(&Offer::of(item)),
             })
             .collect();

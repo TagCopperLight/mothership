@@ -20,8 +20,9 @@ pub const JSON: &str = "application/vnd.github+json";
 const BYTES: &str = "application/octet-stream";
 const DOWNLOADS: &str = "https://github.com";
 
-pub type Get<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>>;
+pub type Get<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync);
 pub type Download<'a> = &'a dyn Fn(&str, &[String]) -> Result<Vec<u8>>;
+pub type DownloadTo<'a> = &'a dyn Fn(&str, &[String], &Path) -> Result<()>;
 
 #[derive(Deserialize)]
 pub struct Asset {
@@ -209,6 +210,39 @@ pub fn github_headers(token: Option<&str>, accept: &str) -> Vec<String> {
     headers
 }
 
+pub fn download_to(
+    download_file: DownloadTo,
+    get: Download,
+    token: &dyn Fn() -> Result<String>,
+    release: &Release,
+    file: &File,
+    dest: &Path,
+) -> Result<()> {
+    let url = release.url(&file.asset);
+    if !release.private {
+        download_file(&url, &[], dest)?;
+    } else {
+        let token = token()?;
+        let (repo, version) = (&release.repo, &release.version);
+        let tag = format!("{GITHUB_API}/repos/{repo}/releases/tags/v{version}");
+        let tagged: Tagged =
+            serde_json::from_slice(&get(&tag, &github_headers(Some(&token), JSON))?)
+                .with_context(|| format!("reading {repo}'s release v{version}"))?;
+        let asset = tagged
+            .assets
+            .into_iter()
+            .find(|asset| asset.name == file.asset)
+            .with_context(|| format!("{repo}'s release v{version} has no asset {}", file.asset))?;
+        download_file(&asset.url, &github_headers(Some(&token), BYTES), dest)?;
+    }
+    let actual = hash::sha256_file(dest)?.with_context(|| format!("reading {}", dest.display()))?;
+    if actual != file.sha256 {
+        bail!("{url} doesn't have the hash the fleet names");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn download(
     get: Download,
     token: &dyn Fn() -> Result<String>,

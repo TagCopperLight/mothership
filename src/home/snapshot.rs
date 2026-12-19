@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
@@ -13,6 +13,8 @@ use std::{
     thread,
 };
 use tempfile::TempDir;
+
+const READ_LIMIT: u64 = 64 << 20;
 
 pub struct Snapshot {
     dir: TempDir,
@@ -30,6 +32,12 @@ impl Snapshot {
         let dir = TempDir::new()?;
         let home = dir.path().join("home");
         fs::create_dir(&home)?;
+        if targets.is_empty() {
+            return Ok(Snapshot {
+                digest: Fields::new().finish(),
+                dir,
+            });
+        }
         let (tx, entries) = mpsc::sync_channel(16);
         let mut fields = Fields::new();
         let mut dirs = HashSet::new();
@@ -82,17 +90,90 @@ impl Snapshot {
             }
         };
         let mut fields = Fields::new();
+        let mut chunk = [0u8; 1 << 16];
         for (rel, meta) in entries {
             let path = base.join(&rel);
             fields.add(rel.as_os_str().as_bytes());
             fields.add(&(meta.mode() & 0o777).to_le_bytes());
             match meta.is_symlink() {
                 true => fields.add(fs::read_link(&path)?.as_os_str().as_bytes()),
-                false => fields.add(&fs::read(&path)?),
+                false => hash_file_into(&path, &mut fields, &mut chunk)?,
             }
         }
         Ok(fields.finish())
     }
+
+    pub fn hash_content(user: &User, target: &Path) -> Result<String> {
+        relative(&user.home, target)?;
+        user.with_rights(|| {
+            let meta = fs::symlink_metadata(target)
+                .with_context(|| format!("reading {}", target.display()))?;
+            let mut entries: Vec<(PathBuf, PathBuf, fs::Metadata)> = Vec::new();
+            if meta.is_dir() {
+                let mut stack = vec![target.to_path_buf()];
+                while let Some(dir) = stack.pop() {
+                    for entry in
+                        fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?
+                    {
+                        let entry = entry?;
+                        let path = entry.path();
+                        let meta = entry.metadata()?;
+                        if meta.is_dir() {
+                            stack.push(path);
+                        } else if meta.is_file() || meta.is_symlink() {
+                            let rel = path.strip_prefix(target)?.to_path_buf();
+                            entries.push((rel, path, meta));
+                        }
+                    }
+                }
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+            } else {
+                let name = target.file_name().context("a snapshot of no file")?;
+                entries.push((PathBuf::from(name), target.to_path_buf(), meta));
+            }
+            let mut fields = Fields::new();
+            let mut chunk = [0u8; 1 << 16];
+            for (rel, path, meta) in entries {
+                fields.add(rel.as_os_str().as_bytes());
+                fields.add(&(meta.mode() & 0o777).to_le_bytes());
+                if meta.is_symlink() {
+                    fields.add(fs::read_link(&path)?.as_os_str().as_bytes());
+                } else {
+                    hash_file_into(&path, &mut fields, &mut chunk)?;
+                }
+            }
+            Ok(fields.finish())
+        })
+    }
+}
+
+fn hash_file_into(path: &Path, fields: &mut Fields, chunk: &mut [u8]) -> Result<()> {
+    use sha2::Digest;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("{} changed while being read", path.display());
+    }
+    let mut hasher = sha2::Sha256::new();
+    let mut total = 0u64;
+    loop {
+        match file.read(chunk)? {
+            0 => break,
+            n => {
+                total += n as u64;
+                if total > READ_LIMIT {
+                    bail!("{} is over {} MB", path.display(), READ_LIMIT >> 20);
+                }
+                hasher.update(&chunk[..n]);
+            }
+        }
+    }
+    fields.add(&total.to_le_bytes());
+    fields.add(&hasher.finalize());
+    Ok(())
 }
 
 fn relative<'a>(home: &Path, target: &'a Path) -> Result<&'a Path> {

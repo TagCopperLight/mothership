@@ -103,7 +103,9 @@ fn fleet_item(mut item: Item) -> Item {
 pub fn items(fleet: &Fleet) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     let here = runs_here(fleet);
-    let present = written(SERVICE)?.is_some() || written(TIMER)?.is_some();
+    let current_service = written(SERVICE)?;
+    let current_timer = written(TIMER)?;
+    let present = current_service.is_some() || current_timer.is_some();
     if here {
         let missing: Vec<&str> = [SIGNING, SSH]
             .into_iter()
@@ -132,8 +134,8 @@ pub fn items(fleet: &Fleet) -> Result<Vec<Item>> {
                     true
                 }
             };
-            let current = written(SERVICE)?.as_deref() == Some(service(fleet)?.as_str())
-                && written(TIMER)?.as_deref() == Some(TIMER_TEXT)
+            let current = current_service.as_deref() == Some(service(fleet)?.as_str())
+                && current_timer.as_deref() == Some(TIMER_TEXT)
                 && keys_current
                 && Path::new("/etc/systemd/system/timers.target.wants")
                     .join(TIMER_NAME)
