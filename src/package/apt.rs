@@ -88,7 +88,7 @@ pub fn keep_only(
     let db = Db::load()?;
     let listed: Vec<String> = keep
         .iter()
-        .filter(|name| db.resolve(name).is_some())
+        .filter(|name| db.resolve(name).is_some_and(|p| !p.explicit))
         .cloned()
         .collect();
     let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
@@ -122,8 +122,17 @@ pub fn keep_only(
     remove(&db, &unneeded)
 }
 
+fn kernel_release() -> Result<String> {
+    let mut info: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut info) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("reading kernel release");
+    }
+    let bytes = unsafe { std::ffi::CStr::from_ptr(info.release.as_ptr()) }.to_bytes();
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
 fn runs_the_machine(db: &Db) -> Result<BTreeSet<String>> {
-    let release = cmd::stdout(As::Root, "uname", &["-r"])?;
+    let release = kernel_release()?;
     let mut files: BTreeSet<String> = BOOT_FILES.iter().map(|f| f.to_string()).collect();
     files.insert(format!("/boot/vmlinuz-{}", release.trim()));
     for dirs in [SYSTEM_DIRS, USER_DIRS] {

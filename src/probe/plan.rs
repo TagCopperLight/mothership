@@ -1,7 +1,10 @@
 use super::state::{Seen, State};
 use crate::services::{Image, Pin, registry::Client, version::Version};
 use anyhow::Result;
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Mutex,
+};
 
 pub const PUBLIC_WAIT: u64 = 2 * 24 * 60 * 60;
 pub const PUBLIC_EVERY: u64 = 60 * 60;
@@ -13,7 +16,7 @@ pub struct Watched {
     pub dockerfile: Option<String>,
 }
 
-pub type Verify<'a> = &'a dyn Fn(&Watched, &Pin) -> Result<()>;
+pub type Verify<'a> = &'a (dyn Fn(&Watched, &Pin) -> Result<()> + Sync);
 
 impl Watched {
     pub fn mine(&self) -> bool {
@@ -84,6 +87,64 @@ impl<U> Default for Found<U> {
     }
 }
 
+struct WatchOutcome {
+    current_major: u64,
+    major: Option<(u64, String)>,
+    seen: Vec<(String, String)>,
+    update: Option<Update>,
+    failures: Vec<String>,
+}
+
+type TagsEntry = (Vec<String>, Option<String>);
+type TagsCache = Mutex<HashMap<(String, String), TagsEntry>>;
+type DigestsCache = Mutex<HashMap<(String, String), String>>;
+
+struct RoundCache {
+    tags: TagsCache,
+    digests: DigestsCache,
+}
+
+impl RoundCache {
+    fn new() -> Self {
+        RoundCache {
+            tags: Mutex::new(HashMap::new()),
+            digests: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn tags_from(&self, registry: &Client, image: &str, pinned: &str) -> Result<Vec<String>> {
+        let key = (image.to_owned(), pinned.to_owned());
+        if let Some((tags, _)) = self.tags.lock().expect("tags cache lock").get(&key) {
+            return Ok(tags.clone());
+        }
+        let (tags, pin_digest) = registry.tags_from_with_digest(image, pinned)?;
+        if let Some(digest) = &pin_digest {
+            self.digests
+                .lock()
+                .expect("digests cache lock")
+                .insert((image.to_owned(), pinned.to_owned()), digest.clone());
+        }
+        self.tags
+            .lock()
+            .expect("tags cache lock")
+            .insert(key, (tags.clone(), pin_digest));
+        Ok(tags)
+    }
+
+    fn digest(&self, registry: &Client, image: &str, tag: &str) -> Result<String> {
+        let key = (image.to_owned(), tag.to_owned());
+        if let Some(digest) = self.digests.lock().expect("digests cache lock").get(&key) {
+            return Ok(digest.clone());
+        }
+        let digest = registry.digest(image, tag)?;
+        self.digests
+            .lock()
+            .expect("digests cache lock")
+            .insert(key, digest.clone());
+        Ok(digest)
+    }
+}
+
 pub fn plan(
     watched: &[Watched],
     registry: &Client,
@@ -96,44 +157,98 @@ pub fn plan(
     if round == Round::Everything {
         state.public_checked = now;
     }
-    for item in watched.iter().filter(|item| round.covers(item.mine())) {
-        if let Err(e) = watch(item, registry, state, now, verify, &mut found) {
-            found
-                .failures
-                .push(format!("{} in {}: {e:#}", item.image.image, item.service));
+    let active: Vec<&Watched> = watched
+        .iter()
+        .filter(|item| round.covers(item.mine()))
+        .collect();
+    if active.is_empty() {
+        return found;
+    }
+    let cache = RoundCache::new();
+    let initial_seen = &state.seen;
+    let outcomes: Vec<Result<WatchOutcome>> = crate::util::parallel::map(&active, |item| {
+        Ok(watch_item(
+            item,
+            registry,
+            &cache,
+            initial_seen,
+            now,
+            verify,
+        ))
+    })
+    .expect("infallible wrapper");
+    for (item, outcome) in active.into_iter().zip(outcomes) {
+        match outcome {
+            Ok(out) => {
+                note_major(
+                    state,
+                    &mut found,
+                    item.key(),
+                    out.current_major,
+                    out.major,
+                    |tag| {
+                        format!(
+                            "{} {tag} is out, and {} follows {}: move it by hand",
+                            item.image.image, item.service, out.current_major
+                        )
+                    },
+                );
+                for (key, digest) in out.seen {
+                    ripe(state, key, &digest, now, item.mine());
+                }
+                found.failures.extend(out.failures);
+                if let Some(update) = out.update {
+                    found.updates.push(update);
+                }
+            }
+            Err(e) => {
+                found
+                    .failures
+                    .push(format!("{} in {}: {e:#}", item.image.image, item.service));
+            }
         }
     }
     found
 }
 
-fn watch(
+fn is_ripe_snapshot(
+    seen_map: &BTreeMap<String, Seen>,
+    key: &str,
+    digest: &str,
+    now: u64,
+    mine: bool,
+) -> bool {
+    if mine {
+        return true;
+    }
+    match seen_map.get(key) {
+        Some(seen) if seen.digest == digest => now.saturating_sub(seen.since) >= PUBLIC_WAIT,
+        _ => false,
+    }
+}
+
+fn watch_item(
     item: &Watched,
     registry: &Client,
-    state: &mut State,
+    cache: &RoundCache,
+    initial_seen: &BTreeMap<String, Seen>,
     now: u64,
     verify: Verify,
-    found: &mut Found,
-) -> Result<()> {
+) -> Result<WatchOutcome> {
     let image = &item.image;
     let current = Version::parse(&image.version)?;
-    let (newer, major) = candidates(&current, registry.tags_from(&image.image, &image.version)?);
-    note_major(state, found, item.key(), current.major(), major, |tag| {
-        format!(
-            "{} {tag} is out, and {} follows {}: move it by hand",
-            image.image,
-            item.service,
-            current.major()
-        )
-    });
+    let (newer, major) = candidates(
+        &current,
+        cache.tags_from(registry, &image.image, &image.version)?,
+    );
+    let mut seen = Vec::new();
+    let mut failures = Vec::new();
+    let mut update = None;
     for tag in newer {
-        let digest = registry.digest(&image.image, &tag)?;
-        let ripe = ripe(
-            state,
-            format!("{}:{tag}", image.image),
-            &digest,
-            now,
-            item.mine(),
-        );
+        let digest = cache.digest(registry, &image.image, &tag)?;
+        let seen_key = format!("{}:{tag}", image.image);
+        let is_ripe = is_ripe_snapshot(initial_seen, &seen_key, &digest, now, item.mine());
+        seen.push((seen_key, digest.clone()));
         let to = Pin {
             version: tag,
             digest,
@@ -141,15 +256,15 @@ fn watch(
         if to == image.pin() {
             break;
         }
-        if ripe {
+        if is_ripe {
             if let Err(e) = verify(item, &to) {
-                found.failures.push(format!(
+                failures.push(format!(
                     "{}:{} in {}: {e:#}",
                     image.image, to.version, item.service
                 ));
                 continue;
             }
-            found.updates.push(Update {
+            update = Some(Update {
                 service: item.service.clone(),
                 name: item.name.clone(),
                 from: image.pin(),
@@ -158,7 +273,13 @@ fn watch(
             break;
         }
     }
-    Ok(())
+    Ok(WatchOutcome {
+        current_major: current.major(),
+        major,
+        seen,
+        update,
+        failures,
+    })
 }
 
 pub fn candidates(current: &Version, tags: Vec<String>) -> (Vec<String>, Option<(u64, String)>) {
@@ -184,7 +305,8 @@ pub fn candidates(current: &Version, tags: Vec<String>) -> (Vec<String>, Option<
 }
 
 pub fn keep_notices(state: &mut State, keys: &[String]) {
-    state.notices.retain(|key, _| keys.contains(key));
+    let set: HashSet<&str> = keys.iter().map(String::as_str).collect();
+    state.notices.retain(|key, _| set.contains(key.as_str()));
 }
 
 pub fn note_major<U>(

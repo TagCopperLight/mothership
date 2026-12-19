@@ -175,15 +175,18 @@ pub fn scan_prefs(member: &Member, managed: &[PathBuf]) -> Result<Vec<Item>> {
 }
 
 fn prefs(user: &User, user_js: &Path) -> Result<Vec<Item>> {
-    let read = |path: &Path| -> Result<Option<String>> {
-        Ok(user
-            .read(path)?
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
-    };
-    let Some(wanted) = read(user_js)? else {
-        return Ok(Vec::new());
-    };
-    let Some(actual) = read(&user_js.with_file_name("prefs.js"))? else {
+    let prefs_js = user_js.with_file_name("prefs.js");
+    let (wanted, actual) = user.with_rights(|| {
+        let wanted = crate::util::file::read(user_js)?
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let actual = match wanted {
+            Some(_) => crate::util::file::read(&prefs_js)?
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+            None => None,
+        };
+        Ok((wanted, actual))
+    })?;
+    let (Some(wanted), Some(actual)) = (wanted, actual) else {
         return Ok(Vec::new());
     };
     let (wanted, actual) = (pref::parse(&wanted), pref::parse(&actual));

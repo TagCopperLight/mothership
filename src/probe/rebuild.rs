@@ -111,14 +111,16 @@ pub fn ask(
     fleet_repo: Option<&str>,
     state: &mut State,
 ) -> Asked {
-    let mut done = Asked {
-        asked: Vec::new(),
-        failures: Vec::new(),
-    };
+    type Job<'a> = (
+        Rebuild<'a>,
+        Option<&'a str>,
+        Option<(&'a str, &'a str, &'a str)>,
+    );
+    let mut jobs: Vec<Job<'_>> = Vec::new();
     for item in watched {
         let version = &item.image.version;
-        let (rebuild, dockerfile) = match (&item.dockerfile, &item.image.repo, fleet_repo) {
-            (Some(dockerfile), _, Some(fleet)) => (
+        match (&item.dockerfile, &item.image.repo, fleet_repo) {
+            (Some(dockerfile), _, Some(fleet)) => jobs.push((
                 Rebuild {
                     repo: fleet,
                     key: format!(
@@ -129,8 +131,9 @@ pub fn ask(
                     shown: format!("the fleet's recipe {}", item.service),
                     payload: serde_json::json!({ "service": item.service }),
                 },
-                Ok(dockerfile.clone()),
-            ),
+                Some(dockerfile.as_str()),
+                None,
+            )),
             (None, Some(repo), _) => {
                 let path = item
                     .image
@@ -144,48 +147,80 @@ pub fn ask(
                         format!("{repo} ({path}) {version}"),
                     ),
                 };
-                (
+                jobs.push((
                     Rebuild {
                         repo,
                         key,
                         shown,
                         payload: serde_json::json!({ "version": version }),
                     },
-                    github.dockerfile(repo, path, version),
-                )
+                    None,
+                    Some((repo.as_str(), path, version.as_str())),
+                ));
             }
             _ => continue,
-        };
-        let result = dockerfile.and_then(|text| ask_one(github, registry, &text, &rebuild, state));
-        match result {
-            Ok(true) => done.asked.push(rebuild.shown),
-            Ok(false) => {}
+        }
+    }
+    let digest_cache: std::sync::Mutex<std::collections::HashMap<(String, String), String>> =
+        std::sync::Mutex::new(std::collections::HashMap::new());
+    let checked: Vec<Result<std::collections::BTreeMap<String, String>>> =
+        crate::util::parallel::map(&jobs, |(_, inline, remote)| {
+            let outcome = (|| {
+                let text = match (inline, remote) {
+                    (Some(text), _) => (*text).to_owned(),
+                    (None, Some((repo, path, version))) => {
+                        github.dockerfile(repo, path, version)?
+                    }
+                    (None, None) => unreachable!(),
+                };
+                let mut now = std::collections::BTreeMap::new();
+                for (image, tag) in bases(&text) {
+                    let key = (image.clone(), tag.clone());
+                    let digest =
+                        if let Some(d) = digest_cache.lock().expect("digest cache").get(&key) {
+                            d.clone()
+                        } else {
+                            let d = registry.digest(&image, &tag)?;
+                            digest_cache
+                                .lock()
+                                .expect("digest cache")
+                                .insert(key, d.clone());
+                            d
+                        };
+                    now.insert(format!("{image}:{tag}"), digest);
+                }
+                Ok(now)
+            })();
+            Ok(outcome)
+        })
+        .expect("infallible wrapper");
+    let mut done = Asked {
+        asked: Vec::new(),
+        failures: Vec::new(),
+    };
+    let active_keys: std::collections::HashSet<&str> =
+        jobs.iter().map(|(r, _, _)| r.key.as_str()).collect();
+    state.bases.retain(|k, _| active_keys.contains(k.as_str()));
+    for ((rebuild, _, _), res) in jobs.into_iter().zip(checked) {
+        match res {
+            Ok(now) => {
+                let changed = state
+                    .bases
+                    .get(&rebuild.key)
+                    .is_some_and(|before| *before != now);
+                if changed && let Err(e) = github.dispatch(rebuild.repo, rebuild.payload.clone()) {
+                    done.failures.push(format!("{}: {e:#}", rebuild.shown));
+                    continue;
+                }
+                state.bases.insert(rebuild.key, now);
+                if changed {
+                    done.asked.push(rebuild.shown);
+                }
+            }
             Err(e) => done.failures.push(format!("{}: {e:#}", rebuild.shown)),
         }
     }
     done
-}
-
-fn ask_one(
-    github: &GitHub,
-    registry: &Client,
-    dockerfile: &str,
-    rebuild: &Rebuild,
-    state: &mut State,
-) -> Result<bool> {
-    let mut now = std::collections::BTreeMap::new();
-    for (image, tag) in bases(dockerfile) {
-        now.insert(format!("{image}:{tag}"), registry.digest(&image, &tag)?);
-    }
-    let changed = state
-        .bases
-        .get(&rebuild.key)
-        .is_some_and(|before| *before != now);
-    if changed {
-        github.dispatch(rebuild.repo, rebuild.payload.clone())?;
-    }
-    state.bases.insert(rebuild.key.clone(), now);
-    Ok(changed)
 }
 
 #[cfg(test)]

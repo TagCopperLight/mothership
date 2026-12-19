@@ -1,4 +1,4 @@
-use super::{folder, join};
+use super::{Checks, folder, join};
 use crate::sync::item::{Change, Item, Secret};
 use crate::sync::kind::Kind;
 use crate::{
@@ -27,13 +27,37 @@ pub struct Chezmoi {
 }
 
 impl Chezmoi {
-    pub fn load(member: &Member) -> Result<Self> {
+    pub fn load(member: &Member, which: Checks) -> Result<Self> {
         let user = member.user();
         let status_args: &[&str] = if member.open {
             &["status"]
         } else {
             &["status", "--exclude", "encrypted"]
         };
+        if which == Checks::Apply {
+            let status = cmd::bytes(As::User(user), "chezmoi", status_args)?;
+            let has_deleted = status
+                .split(|b| *b == b'\n')
+                .any(|line| matches!(line, [b'D', _, b' ', ..]));
+            let need_encrypted = !member.open || !status.is_empty();
+            return thread::scope(|s| {
+                let managed =
+                    has_deleted.then(|| s.spawn(|| chezmoi::managed(user, "files,symlinks")));
+                let encrypted =
+                    need_encrypted.then(|| s.spawn(|| chezmoi::managed(user, "encrypted")));
+                Ok(Chezmoi {
+                    managed: match managed {
+                        Some(h) => join(h)?,
+                        None => Vec::new(),
+                    },
+                    encrypted: match encrypted {
+                        Some(h) => join(h)?.into_iter().collect(),
+                        None => BTreeSet::new(),
+                    },
+                    status,
+                })
+            });
+        }
         thread::scope(|s| {
             let managed = s.spawn(|| chezmoi::managed(user, "files,symlinks"));
             let encrypted = s.spawn(|| chezmoi::managed(user, "encrypted"));

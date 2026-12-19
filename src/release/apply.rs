@@ -10,8 +10,10 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -92,11 +94,26 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<Vec<String>> {
     }
     let releases = &fleet.system.releases;
     let mut state = State::load()?;
-    let token = || credentials::open(fleet, Host::GitHub);
-    let download = |release: &Release, file: &File| {
-        super::download(&crate::util::http::download_with, &token, release, file)
+    let cached_token: OnceCell<String> = OnceCell::new();
+    let token = || -> Result<String> {
+        if let Some(t) = cached_token.get() {
+            return Ok(t.clone());
+        }
+        let opened = credentials::open(fleet, Host::GitHub)?;
+        let _ = cached_token.set(opened.clone());
+        Ok(opened)
     };
-    let swapped = swap(releases, &services, changes, &download, &units, &mut state)?;
+    let download = |release: &Release, file: &File, dest: &Path| {
+        super::download_to(
+            &crate::util::http::download_to,
+            &crate::util::http::download_with,
+            &token,
+            release,
+            file,
+            dest,
+        )
+    };
+    let swapped = swap_to_disk(releases, &services, changes, &download, &units, &mut state)?;
     for name in swapped.releases {
         let version = &releases[name].version;
         let failure = swapped.failure.as_deref();
@@ -128,6 +145,7 @@ pub struct Swapped<'a> {
     failure: Option<String>,
 }
 
+#[cfg(test)]
 pub fn swap<'a>(
     releases: &'a BTreeMap<String, Release>,
     services: &[(Scope, &[String])],
@@ -136,11 +154,27 @@ pub fn swap<'a>(
     units: &Units,
     state: &mut State,
 ) -> Result<Swapped<'a>> {
-    let mut new = Vec::new();
+    let to_disk = |release: &Release, file: &File, dest: &Path| {
+        let bytes = download(release, file)?;
+        fs::write(dest, bytes).with_context(|| format!("writing {}", dest.display()))
+    };
+    swap_to_disk(releases, services, changes, &to_disk, units, state)
+}
+
+pub fn swap_to_disk<'a>(
+    releases: &'a BTreeMap<String, Release>,
+    services: &[(Scope, &[String])],
+    changes: &[&Change],
+    download: &dyn Fn(&Release, &File, &Path) -> Result<()>,
+    units: &Units,
+    state: &mut State,
+) -> Result<Swapped<'a>> {
+    let stage = tempfile::TempDir::new()?;
+    let mut planned: Vec<(&Path, Option<PathBuf>, Option<PathBuf>)> = Vec::new();
     let mut touched = BTreeSet::new();
-    for change in changes {
+    for (idx, change) in changes.iter().enumerate() {
         let path = change.path();
-        let bytes = match change {
+        let staged_new = match change {
             Change::Write(_) => {
                 let (name, release, binary) = owner(releases, path).with_context(|| {
                     format!("no release of the fleet installs {}", path.display())
@@ -149,20 +183,32 @@ pub fn swap<'a>(
                     .here()
                     .with_context(|| format!("releases.{name}.binaries.{}", path.display()))?;
                 touched.insert(name);
-                Some(download(release, file)?)
+                let dest = stage.path().join(format!("new-{idx}"));
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&dest)?;
+                download(release, file, &dest)?;
+                Some(dest)
             }
             Change::Delete(_) => None,
         };
-        let old = file::if_found(fs::read(path))
-            .with_context(|| format!("reading {}", path.display()))?;
-        new.push((path, bytes, old));
+        let backup = if path.is_file() {
+            let dest = stage.path().join(format!("old-{idx}"));
+            fs::copy(path, &dest).with_context(|| format!("backing up {}", path.display()))?;
+            Some(dest)
+        } else {
+            None
+        };
+        planned.push((path, staged_new, backup));
     }
-    for (path, bytes, _) in &new {
-        put(path, bytes.as_deref())?;
+    for (path, staged_new, _) in &planned {
+        put_file(path, staged_new.as_deref())?;
     }
-    let paths: Vec<&Path> = new
+    let paths: Vec<&Path> = planned
         .iter()
-        .filter(|(_, bytes, _)| bytes.is_some())
+        .filter(|(_, staged_new, _)| staged_new.is_some())
         .map(|(path, ..)| *path)
         .collect();
     let mut swapped = Swapped {
@@ -201,8 +247,8 @@ pub fn swap<'a>(
     let Err(why) = outcome else {
         return Ok(swapped);
     };
-    for (path, _, old) in &new {
-        put(path, old.as_deref())?;
+    for (path, _, backup) in &planned {
+        put_file(path, backup.as_deref())?;
     }
     restart_all(units, &running)?;
     for name in &swapped.releases {
@@ -220,9 +266,22 @@ fn restart_all(units: &Units, running: &[(Scope, Vec<Shown>)]) -> Result<()> {
     Ok(())
 }
 
-fn put(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
-    match bytes {
-        Some(bytes) => file::write(path, bytes, MODE),
+fn put_file(path: &Path, src: Option<&Path>) -> Result<()> {
+    match src {
+        Some(src) => {
+            let dir = path.parent().context("no parent folder")?;
+            fs::create_dir_all(dir)?;
+            let mut temp = tempfile::Builder::new()
+                .prefix(".mothership.")
+                .tempfile_in(dir)?;
+            let mut reader = fs::File::open(src)?;
+            std::io::copy(&mut reader, &mut temp)?;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(MODE))?;
+            temp.as_file().sync_all()?;
+            temp.persist(path)?;
+            Ok(())
+        }
         None => file::remove_if_found(path).map(drop),
     }
     .with_context(|| format!("changing {}", path.display()))

@@ -4,6 +4,7 @@ use crate::{fleet::Fleet, fleet::edit::Add, package::Db, sync::revert::Machine};
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
 fn refuse_provided(db: &Db, listed: &BTreeSet<String>) -> Result<()> {
     for name in listed {
         if let Some(package) = db.resolve(name)
@@ -22,12 +23,23 @@ fn refuse_provided(db: &Db, listed: &BTreeSet<String>) -> Result<()> {
 pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
     let installed_here = fleet.packages();
     let listed = fleet.listed_packages();
-    refuse_provided(db, &listed)?;
-    let covered: BTreeSet<&str> = listed
-        .iter()
-        .filter_map(|name| db.resolve(name))
-        .map(|package| package.name.as_str())
-        .collect();
+    let mut covered: BTreeSet<&str> = BTreeSet::new();
+    let mut missing: Vec<&String> = Vec::new();
+    for name in &listed {
+        match db.resolve(name) {
+            Some(package) if package.name != *name => {
+                bail!(
+                    "{name} isn't a package, {} provides it: list {} instead",
+                    package.name,
+                    package.name
+                );
+            }
+            Some(package) => {
+                covered.insert(package.name.as_str());
+            }
+            None => missing.push(name),
+        }
+    }
     let mut items: Vec<Item> = db
         .packages
         .iter()
@@ -39,22 +51,17 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
                 .reverting(Machine::Uninstall(p.name.clone()))
         })
         .collect();
-    items.extend(
-        listed
-            .iter()
-            .filter(|name| db.resolve(name).is_none())
-            .map(|name| {
-                let item = |detail| {
-                    Item::new(Kind::Package, Change::Removed, name, detail)
-                        .with(Add::UnlistPackage(name.clone()))
-                };
-                if installed_here.contains(name) {
-                    item("uninstalled").reverting(Machine::Install(name.clone()))
-                } else {
-                    item("not installed").noting("built elsewhere, nothing installs it")
-                }
-            }),
-    );
+    items.extend(missing.into_iter().map(|name| {
+        let item = |detail| {
+            Item::new(Kind::Package, Change::Removed, name, detail)
+                .with(Add::UnlistPackage(name.clone()))
+        };
+        if installed_here.contains(name) {
+            item("uninstalled").reverting(Machine::Install(name.clone()))
+        } else {
+            item("not installed").noting("built elsewhere, nothing installs it")
+        }
+    }));
     Ok(items)
 }
 

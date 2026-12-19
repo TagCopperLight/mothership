@@ -71,6 +71,10 @@ pub fn wanted(
     image_file: impl Fn(&str, &str) -> Result<String>,
 ) -> Result<Owners> {
     let mut owners: BTreeMap<PathBuf, (Owner, &str)> = BTreeMap::new();
+    let mut user_cache: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut file_cache: std::collections::HashMap<(String, String), String> =
+        std::collections::HashMap::new();
     for (name, service) in config["services"].as_object().into_iter().flatten() {
         let mounts: Vec<PathBuf> = service["volumes"]
             .as_array()
@@ -88,10 +92,25 @@ pub fn wanted(
             .with_context(|| format!("{name} names no image"))?;
         let user = match service["user"].as_str() {
             Some(user) => user.to_owned(),
-            None => image_user(image)?,
+            None => match user_cache.get(image) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let fetched = image_user(image)?;
+                    user_cache.insert(image.to_owned(), fetched.clone());
+                    fetched
+                }
+            },
         };
-        let Some(owner) = resolve(&user, |path| image_file(image, path))
-            .with_context(|| format!("finding the ids of {name}'s user {user}"))?
+        let Some(owner) = resolve(&user, |path| {
+            let key = (image.to_owned(), path.to_owned());
+            if let Some(cached) = file_cache.get(&key) {
+                return Ok(cached.clone());
+            }
+            let fetched = image_file(image, path)?;
+            file_cache.insert(key, fetched.clone());
+            Ok(fetched)
+        })
+        .with_context(|| format!("finding the ids of {name}'s user {user}"))?
         else {
             continue;
         };

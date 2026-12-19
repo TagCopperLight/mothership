@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -307,8 +307,13 @@ fn write_files(
             continue;
         }
         let path = dir.join(rel);
+        let md5 = hash::md5(bytes);
+        if before.files.get(rel) == Some(&md5) && !edited.contains(rel) && path.is_file() {
+            written.insert(rel.clone(), md5);
+            continue;
+        }
         file::write(&path, bytes, 0o644).with_context(|| format!("writing {}", path.display()))?;
-        written.insert(rel.clone(), hash::md5(bytes));
+        written.insert(rel.clone(), md5);
     }
     for rel in before.files.keys() {
         if !files.contains_key(rel) && !edited.contains(rel) {
@@ -416,6 +421,14 @@ fn checks(places: &Places, name: &str) -> Result<BTreeMap<String, Check>> {
 }
 
 pub fn binding(places: &Places, name: &str) -> Result<Bindings> {
+    binding_with(places, name, &places.lookup)
+}
+
+pub fn binding_with(
+    places: &Places,
+    name: &str,
+    lookup: &dyn Fn(&str) -> Result<Vec<std::net::IpAddr>>,
+) -> Result<Bindings> {
     let (path, mut config) = read_override(places, name)?;
     let own = config
         .get(OWN)
@@ -430,7 +443,7 @@ pub fn binding(places: &Places, name: &str) -> Result<Bindings> {
         .collect();
     let mut stale = false;
     for (service, ports) in &declared {
-        let entries = match port::bind(ports, &places.lookup)? {
+        let entries = match port::bind(ports, lookup)? {
             Bound::Ready(entries) => Value::from(entries),
             Bound::Waiting(interface) => {
                 return Ok(Bindings {
@@ -474,10 +487,14 @@ fn data_dir(places: &Places, name: &str, first: bool) -> Result<PathBuf> {
 
 fn give_tree(dir: &Path, (uid, gid): (u32, u32)) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
-            .with_context(|| format!("giving {} to the services account", path.display()))?;
-        if fs::symlink_metadata(&path)?.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.uid() != uid || meta.gid() != gid {
+            std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
+                .with_context(|| format!("giving {} to the services account", path.display()))?;
+        }
+        if meta.is_dir() {
             give_tree(&path, (uid, gid))?;
         }
     }

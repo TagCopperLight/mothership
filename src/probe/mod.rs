@@ -1,4 +1,4 @@
-mod plan;
+pub(crate) mod plan;
 mod rebuild;
 mod releases;
 pub mod state;
@@ -57,17 +57,36 @@ pub fn run() -> Result<()> {
     let setting = setting()?;
     let path = setting.state.join(state::FILE);
     let mut state = State::load(&path)?;
+    let mut partial_error = None;
     let result = retry(RETRY_ATTEMPTS, std::thread::sleep, || {
         let mut attempt = state.clone();
-        let ran = round(&setting, &mut attempt);
-        if ran.is_ok() {
-            state = attempt;
+        match round(&setting, &mut attempt)? {
+            RoundResult::Ok => {
+                state = attempt;
+                Ok(())
+            }
+            RoundResult::Partial(err) => {
+                state = attempt;
+                partial_error = Some(err);
+                Ok(())
+            }
         }
-        ran
     });
-    state.problem = result.as_ref().err().map(|e| format!("{e:#}"));
+    let final_result = match result {
+        Ok(()) => match partial_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        },
+        Err(err) => Err(err),
+    };
+    state.problem = final_result.as_ref().err().map(|e| format!("{e:#}"));
     state.save(&path)?;
-    result
+    final_result
+}
+
+enum RoundResult {
+    Ok,
+    Partial(anyhow::Error),
 }
 
 fn retry<F, S>(attempts: usize, mut pause: S, mut run: F) -> Result<()>
@@ -94,7 +113,7 @@ where
     last
 }
 
-fn round(setting: &Setting, state: &mut State) -> Result<()> {
+fn round(setting: &Setting, state: &mut State) -> Result<RoundResult> {
     let now = crate::util::time::now()?;
     let credential = |name: &str| file::read(&setting.credentials.join(name));
     let text = |name: &str| {
@@ -194,11 +213,11 @@ fn round(setting: &Setting, state: &mut State) -> Result<()> {
         failures.extend(done.failures);
     }
     let failed = || match failures.is_empty() {
-        true => Ok(()),
-        false => Err(anyhow::anyhow!(
+        true => Ok(RoundResult::Ok),
+        false => Ok(RoundResult::Partial(anyhow::anyhow!(
             "the probe couldn't follow {}",
             failures.join("\n")
-        )),
+        ))),
     };
     if found.updates.is_empty() && released.updates.is_empty() {
         if failures.is_empty() {
@@ -361,28 +380,44 @@ fn root_checked() -> Result<String> {
 }
 
 fn watched(git: &Git, commit: &str) -> Result<Vec<Watched>> {
-    let mut watched = Vec::new();
+    let mut service_paths = Vec::new();
+    let mut specs = Vec::new();
     for path in git.files(commit, crate::fleet::TYPES)? {
         let Some(service) = services::service_of(&path) else {
             continue;
         };
-        let path = path.to_str().expect("a service file's path is UTF-8");
-        let text = git.blob(commit, path)?.context("ls-tree listed it")?;
+        let path_str = path
+            .to_str()
+            .expect("a service file's path is UTF-8")
+            .to_owned();
+        specs.push(format!("{commit}:{path_str}"));
+        service_paths.push((service, path_str));
+    }
+    let blobs = git.objects_batch(&specs)?;
+    let mut parsed = Vec::new();
+    let mut recipe_specs = Vec::new();
+    let mut recipe_indices = Vec::new();
+    for ((service, path), blob) in service_paths.into_iter().zip(blobs) {
+        let text = String::from_utf8(blob.context("ls-tree listed it")?)?;
         let images = services::parse(&text).with_context(|| format!("parsing {path}"))?;
         for (name, image) in images {
-            let dockerfile = match image.recipe {
-                true => git.blob(commit, &recipe::path(&service))?,
-                false => None,
-            };
-            watched.push(Watched {
+            if image.recipe {
+                recipe_indices.push(parsed.len());
+                recipe_specs.push(format!("{commit}:{}", recipe::path(&service)));
+            }
+            parsed.push(Watched {
                 service: service.clone(),
                 name,
                 image,
-                dockerfile,
+                dockerfile: None,
             });
         }
     }
-    Ok(watched)
+    let dockerfiles = git.objects_batch(&recipe_specs)?;
+    for (idx, blob) in recipe_indices.into_iter().zip(dockerfiles) {
+        parsed[idx].dockerfile = blob.map(String::from_utf8).transpose()?;
+    }
+    Ok(parsed)
 }
 
 fn commit(

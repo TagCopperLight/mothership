@@ -8,13 +8,16 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Read},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    thread,
 };
 
-const READ: u64 = 1 << 20;
+const READ: usize = 1 << 20;
+const SNIFF: usize = 8 * 1024;
 
 enum Shape {
     Marker(&'static str),
@@ -76,38 +79,128 @@ const SHAPES: [(Shape, &str); 10] = [
     ),
 ];
 
-fn token_in(text: &str) -> Option<&'static str> {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+fn token_in_bytes(bytes: &[u8]) -> Option<&'static str> {
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     SHAPES.iter().find_map(|(shape, name)| {
         let found = match shape {
-            Shape::Marker(marker) => text.contains(marker),
-            Shape::Token { prefix, min } => text.match_indices(prefix).any(|(at, _)| {
-                let before = text[..at].chars().next_back();
-                let rest = &text[at + prefix.len()..];
-                !before.is_some_and(word) && rest.chars().take_while(|c| word(*c)).count() >= *min
-            }),
+            Shape::Marker(marker) => find_bytes(bytes, marker.as_bytes()).is_some(),
+            Shape::Token { prefix, min } => {
+                let needle = prefix.as_bytes();
+                let mut offset = 0;
+                let mut matched = false;
+                while let Some(pos) = find_bytes(&bytes[offset..], needle) {
+                    let at = offset + pos;
+                    let before_ok = at == 0 || !is_word(bytes[at - 1]);
+                    if before_ok {
+                        let rest = &bytes[at + needle.len()..];
+                        let len = rest.iter().take_while(|&&b| is_word(b)).count();
+                        if len >= *min {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    offset = at + needle.len();
+                }
+                matched
+            }
         };
         found.then_some(*name)
     })
 }
 
-fn token_at(path: &Path) -> Result<Option<&'static str>> {
-    let opened = fs::OpenOptions::new()
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let len = needle.len();
+    if haystack.len() < len {
+        return None;
+    }
+    let mut i = 0;
+    let end = haystack.len() - len;
+    while i <= end {
+        let rest = &haystack[i..=end];
+        let pos = rest.iter().position(|&b| b == first)?;
+        let at = i + pos;
+        if &haystack[at..at + len] == needle {
+            return Some(at);
+        }
+        i = at + 1;
+    }
+    None
+}
+
+#[cfg(test)]
+fn token_in(text: &str) -> Option<&'static str> {
+    token_in_bytes(text.as_bytes())
+}
+
+fn token_at(path: &Path, buf: &mut Vec<u8>) -> Result<Option<&'static str>> {
+    let mut opened = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
     if !opened.metadata()?.is_file() {
         return Ok(None);
     }
-    let mut bytes = Vec::new();
-    opened.take(READ).read_to_end(&mut bytes)?;
-    Ok(token_in(&String::from_utf8_lossy(&bytes)))
+    buf.clear();
+    let mut head = [0u8; SNIFF];
+    let mut read_head = 0;
+    while read_head < SNIFF {
+        match opened.read(&mut head[read_head..])? {
+            0 => break,
+            n => read_head += n,
+        }
+    }
+    if head[..read_head].contains(&0) {
+        return Ok(None);
+    }
+    buf.extend_from_slice(&head[..read_head]);
+    if read_head == SNIFF {
+        opened.take((READ - SNIFF) as u64).read_to_end(buf)?;
+    }
+    Ok(token_in_bytes(buf))
 }
 
-pub fn finish(fleet: &Fleet, mut item: Item) -> Result<Vec<Item>> {
+pub fn finish_all(fleet: &Fleet, items: Vec<Item>) -> Result<Vec<Item>> {
+    type Group = (Option<usize>, Vec<(usize, Item)>);
+    let mut groups: BTreeMap<Option<usize>, Vec<(usize, Item)>> = BTreeMap::new();
+    for (idx, item) in items.into_iter().enumerate() {
+        groups.entry(item.member).or_default().push((idx, item));
+    }
+    let groups: Vec<Group> = groups.into_iter().collect();
+    let mut done: Vec<(usize, Vec<Item>)> = thread::scope(|s| {
+        let handles: Vec<_> = groups
+            .into_iter()
+            .map(|(member, group)| {
+                s.spawn(move || {
+                    let work = || {
+                        let mut buf = Vec::new();
+                        let mut out = Vec::with_capacity(group.len());
+                        for (idx, item) in group {
+                            out.push((idx, finish_in_scope(fleet, item, &mut buf)?));
+                        }
+                        Ok::<_, anyhow::Error>(out)
+                    };
+                    match member {
+                        None => work(),
+                        Some(i) => fleet.members[i].user().with_rights(work),
+                    }
+                })
+            })
+            .collect();
+        let mut all = Vec::new();
+        for handle in handles {
+            all.extend(crate::util::parallel::join(handle)?);
+        }
+        Ok::<_, anyhow::Error>(all)
+    })?;
+    done.sort_by_key(|(idx, _)| *idx);
+    Ok(done.into_iter().flat_map(|(_, items)| items).collect())
+}
+
+fn finish_in_scope(fleet: &Fleet, mut item: Item, buf: &mut Vec<u8>) -> Result<Vec<Item>> {
     match item.folder.take() {
-        None => Ok(vec![judged(fleet, item).0]),
-        Some(folder) if item.guess.is_some() => split(fleet, item, folder.files),
+        None => Ok(vec![judged_in_scope(fleet, item, buf).0]),
+        Some(folder) if item.guess.is_some() => split_in_scope(fleet, item, folder.files, buf),
         Some(folder) => {
             item.folder = Some(folder);
             Ok(vec![item])
@@ -115,7 +208,11 @@ pub fn finish(fleet: &Fleet, mut item: Item) -> Result<Vec<Item>> {
     }
 }
 
-fn judged(fleet: &Fleet, mut item: Item) -> (Item, Option<&'static str>) {
+fn judged_in_scope(
+    fleet: &Fleet,
+    mut item: Item,
+    buf: &mut Vec<u8>,
+) -> (Item, Option<&'static str>) {
     let Some(guess) = item.guess.take() else {
         return (item, None);
     };
@@ -123,15 +220,11 @@ fn judged(fleet: &Fleet, mut item: Item) -> (Item, Option<&'static str>) {
         Guess::New(path) => (path, true),
         Guess::Tracked(path) => (path, false),
     };
-    let found = match item.member.map(|i| &fleet.members[i]) {
-        None => Found::at(path, new.then_some(Path::new(file::ETC))),
-        Some(member) => {
-            let user = member.user();
-            let base = new.then_some(user.home.as_path());
-            user.with_rights(|| Ok(Found::at(path, base)))
-                .unwrap_or_else(Found::Unreadable)
-        }
+    let base = match item.member.map(|i| &fleet.members[i]) {
+        None => new.then_some(Path::new(file::ETC)),
+        Some(member) => new.then_some(member.user().home.as_path()),
     };
+    let found = Found::at_with(path, base, buf);
     if item.change == Change::Added && item.note.is_empty() {
         item.note = found.describe();
     }
@@ -139,7 +232,12 @@ fn judged(fleet: &Fleet, mut item: Item) -> (Item, Option<&'static str>) {
     (judge_secret(item, &found, new), token)
 }
 
-fn split(fleet: &Fleet, mut folder: Item, files: Vec<Item>) -> Result<Vec<Item>> {
+fn split_in_scope(
+    fleet: &Fleet,
+    mut folder: Item,
+    files: Vec<Item>,
+    buf: &mut Vec<u8>,
+) -> Result<Vec<Item>> {
     let Some(Guess::New(dir)) = folder.guess.take() else {
         unreachable!("a folder is always guessed as new");
     };
@@ -151,7 +249,7 @@ fn split(fleet: &Fleet, mut folder: Item, files: Vec<Item>) -> Result<Vec<Item>>
             unreachable!("a folder's file is always guessed as new");
         };
         let path = path.clone();
-        let (file, found) = judged(fleet, file);
+        let (file, found) = judged_in_scope(fleet, file, buf);
         token = token.or(found);
         judged_files.push((path, file));
     }
@@ -206,7 +304,12 @@ enum Found {
 }
 
 impl Found {
+    #[cfg(test)]
     fn at(path: &Path, base: Option<&Path>) -> Found {
+        Found::at_with(path, base, &mut Vec::new())
+    }
+
+    fn at_with(path: &Path, base: Option<&Path>, buf: &mut Vec<u8>) -> Found {
         let found = match fs::symlink_metadata(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Found::Missing,
             found => found,
@@ -222,21 +325,35 @@ impl Found {
             if !meta.is_dir() {
                 return Ok(Found::File {
                     private: hidden || walk::private(&meta),
-                    token: token_at(path)?,
+                    token: token_at(path, buf)?,
                 });
             }
-            let files = walk::files_with_metadata(path)?;
+            let mut files = 0usize;
             let mut private = hidden || (base.is_some() && closed(&meta));
             let mut token = None;
-            for (rel, meta) in &files {
-                private |=
-                    walk::private(meta) || (base.is_some() && hidden_below(&path.join(rel), path)?);
-                if token.is_none() && meta.is_file() {
-                    token = token_at(&path.join(rel))?;
+            let mut stack = vec![(path.to_path_buf(), private)];
+            while let Some((dir, dir_closed)) = stack.pop() {
+                let Some(entries) = file::if_found(fs::read_dir(&dir))? else {
+                    continue;
+                };
+                for entry in entries {
+                    let entry = entry?;
+                    let meta = entry.metadata()?;
+                    let entry_path = entry.path();
+                    if meta.is_dir() {
+                        let sub_closed = dir_closed || (base.is_some() && closed(&meta));
+                        stack.push((entry_path, sub_closed));
+                    } else if meta.is_file() || meta.is_symlink() {
+                        files += 1;
+                        private |= dir_closed || walk::private(&meta);
+                        if token.is_none() && meta.is_file() {
+                            token = token_at(&entry_path, buf)?;
+                        }
+                    }
                 }
             }
             Ok(Found::Folder {
-                files: files.len(),
+                files,
                 private,
                 token,
             })

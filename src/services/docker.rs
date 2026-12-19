@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
@@ -174,13 +174,65 @@ impl Docker {
     }
 
     pub fn containers(&self) -> Result<Vec<Container>> {
-        let ids = String::from_utf8(self.query(&["ps", "--all", "--quiet", "--no-trunc"])?)?;
+        self.inspect_containers(None)
+    }
+
+    fn inspect_containers(&self, project: Option<&str>) -> Result<Vec<Container>> {
+        let filter;
+        let ids = match project {
+            Some(name) => {
+                filter = format!("label={PROJECT_LABEL}={name}");
+                self.query(&["ps", "--all", "--quiet", "--no-trunc", "--filter", &filter])?
+            }
+            None => self.query(&["ps", "--all", "--quiet", "--no-trunc"])?,
+        };
+        let ids = String::from_utf8(ids)?;
         let ids: Vec<&str> = ids.split_whitespace().collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let args = [&["container", "inspect"][..], &ids].concat();
-        serde_json::from_slice(&self.query(&args)?).context("reading docker inspect")
+        const FORMAT: &str = r#"{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},"State":{"Status":{{json .State.Status}},"ExitCode":{{.State.ExitCode}},"Pid":{{.State.Pid}},"Health":{{if .State.Health}}{"Status":{{json .State.Health.Status}}}{{else}}null{{end}}},"RestartCount":{{.RestartCount}},"Config":{"Labels":{{json .Config.Labels}}}}"#;
+        let args = [&["container", "inspect", "--format", FORMAT][..], &ids].concat();
+        let out = String::from_utf8(self.query(&args)?)?;
+        out.lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(line).context("reading docker inspect"))
+            .collect()
+    }
+
+    pub fn image_ids(&self, references: &[String]) -> Result<HashMap<String, String>> {
+        let mut unique: Vec<&str> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for reference in references {
+            if seen.insert(reference.as_str()) {
+                unique.push(reference.as_str());
+            }
+        }
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut args: Vec<&str> = vec!["image", "inspect", "--format", "{{.Id}}"];
+        args.extend(&unique);
+        let out = self.command(&args).output();
+        let mut map = HashMap::new();
+        if let Ok(output) = out
+            && output.status.success()
+        {
+            let text = String::from_utf8(output.stdout)?;
+            let lines: Vec<&str> = text.lines().collect();
+            if lines.len() == unique.len() {
+                for (reference, id) in unique.into_iter().zip(lines) {
+                    map.insert(reference.to_owned(), id.trim().to_owned());
+                }
+                return Ok(map);
+            }
+        }
+        for reference in unique {
+            if let Some(id) = self.image_id(reference)? {
+                map.insert(reference.to_owned(), id);
+            }
+        }
+        Ok(map)
     }
 
     pub fn image_id(&self, reference: &str) -> Result<Option<String>> {
@@ -227,11 +279,7 @@ impl Docker {
     }
 
     fn of(&self, name: &str) -> Result<Vec<Container>> {
-        Ok(self
-            .containers()?
-            .into_iter()
-            .filter(|c| c.project() == Some(name))
-            .collect())
+        self.inspect_containers(Some(name))
     }
 
     fn enter(&self, pid: &str, namespace: &str, rest: &[OsString]) -> (Command, Vec<OsString>) {
@@ -454,7 +502,7 @@ done"#;
 const SNAPSHOT: &str = r#"rm -rf "$s.new"; mkdir -p "$s.new"
 for p; do
   inside "$d" "$p"
-  if [ -e "$d/$p" ]; then mkdir -p "$s.new/$(dirname "$p")"; cp -a "$d/$p" "$s.new/$(dirname "$p")/"; fi
+  if [ -e "$d/$p" ]; then mkdir -p "$s.new/$(dirname "$p")"; cp -a --reflink=auto "$d/$p" "$s.new/$(dirname "$p")/"; fi
 done
 rm -rf "$s"; mv "$s.new" "$s""#;
 
@@ -463,7 +511,7 @@ const DROP_SNAPSHOT: &str = r#"rm -rf -- "$1" "$1.new""#;
 const RESTORE: &str = r#"for p; do
   inside "$d" "$p"
   if [ "$p" = . ]; then find "$d" -mindepth 1 -delete; else rm -rf "$d/$p"; fi
-  if [ -e "$s/$p" ]; then mkdir -p "$d/$(dirname "$p")"; cp -a "$s/$p" "$d/$(dirname "$p")/"; fi
+  if [ -e "$s/$p" ]; then mkdir -p "$d/$(dirname "$p")"; cp -a --reflink=auto "$s/$p" "$d/$(dirname "$p")/"; fi
 done"#;
 
 fn untar(bytes: &[u8]) -> Result<Vec<u8>> {

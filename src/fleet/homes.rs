@@ -2,7 +2,7 @@ use super::{ETC_DIR, Manifest, TYPES, USERS, credentials, type_dir, types, users
 use crate::{home::chezmoi, secrets, services, util::file, util::walk};
 use anyhow::{Context, Result, bail};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -89,9 +89,49 @@ pub struct Shared {
     pub readers: Vec<Reader>,
 }
 
+pub struct SharedIndex {
+    shared_dir: Option<PathBuf>,
+    by_target: HashMap<PathBuf, Vec<Reader>>,
+}
+
+impl SharedIndex {
+    pub fn load(fleet_dir: &Path) -> Result<Self> {
+        let shared_dir = file::if_found(fleet_dir.join(SHARED).canonicalize())?;
+        let mut by_target: HashMap<PathBuf, Vec<Reader>> = HashMap::new();
+        for link in links(fleet_dir)? {
+            let file = target_with(fleet_dir, shared_dir.as_deref(), &link)?;
+            by_target
+                .entry(file)
+                .or_default()
+                .push(owner(fleet_dir, &link)?);
+        }
+        for readers in by_target.values_mut() {
+            readers.sort();
+            readers.dedup();
+        }
+        Ok(SharedIndex {
+            shared_dir,
+            by_target,
+        })
+    }
+
+    pub fn owners(&self, fleet_dir: &Path, source: &Path) -> Result<Vec<Reader>> {
+        if let Some(host) = credentials::host_of(fleet_dir, source) {
+            return credentials::readers(fleet_dir, host);
+        }
+        let is_link = fs::symlink_metadata(source).is_ok_and(|meta| meta.is_symlink());
+        if !is_link {
+            return Ok(vec![owner(fleet_dir, source)?]);
+        }
+        let shared = target_with(fleet_dir, self.shared_dir.as_deref(), source)?;
+        Ok(self.by_target.get(&shared).cloned().unwrap_or_default())
+    }
+}
+
 pub fn check(fleet_dir: &Path) -> Result<()> {
+    let shared_dir = file::if_found(fleet_dir.join(SHARED).canonicalize())?;
     for link in links(fleet_dir)? {
-        let file = target(fleet_dir, &link)?;
+        let file = target_with(fleet_dir, shared_dir.as_deref(), &link)?;
         let secret = |path: &Path| path.to_string_lossy().ends_with(secrets::AGE);
         if matches!(owner(fleet_dir, &link)?, Reader::Root(_)) && !secret(&file) {
             bail!(
@@ -141,10 +181,11 @@ pub fn owners(fleet_dir: &Path, source: &Path) -> Result<Vec<Reader>> {
     if !is_link {
         return Ok(vec![owner(fleet_dir, source)?]);
     }
-    let shared = target(fleet_dir, source)?;
+    let shared_dir = file::if_found(fleet_dir.join(SHARED).canonicalize())?;
+    let shared = target_with(fleet_dir, shared_dir.as_deref(), source)?;
     let mut homes = Vec::new();
     for link in links(fleet_dir)? {
-        if target(fleet_dir, &link)? == shared {
+        if target_with(fleet_dir, shared_dir.as_deref(), &link)? == shared {
             homes.push(owner(fleet_dir, &link)?);
         }
     }
@@ -163,7 +204,7 @@ pub fn shared(fleet_dir: &Path) -> Result<Vec<Shared>> {
     let mut found: BTreeMap<PathBuf, Vec<Reader>> =
         files.into_iter().map(|rel| (rel, Vec::new())).collect();
     for link in links(fleet_dir)? {
-        let rel = target(fleet_dir, &link)?
+        let rel = target_with(fleet_dir, Some(&canonical), &link)?
             .strip_prefix(&canonical)?
             .to_path_buf();
         if let Some(readers) = found.get_mut(&rel) {
@@ -237,15 +278,20 @@ pub fn shown(rel: &Path) -> String {
 }
 
 pub fn target(fleet_dir: &Path, link: &Path) -> Result<PathBuf> {
+    let shared = file::if_found(fleet_dir.join(SHARED).canonicalize())?;
+    target_with(fleet_dir, shared.as_deref(), link)
+}
+
+fn target_with(fleet_dir: &Path, shared: Option<&Path>, link: &Path) -> Result<PathBuf> {
     let shown = link.strip_prefix(fleet_dir).unwrap_or(link).display();
-    let shared = fleet_dir.join(SHARED).canonicalize().with_context(|| {
+    let shared = shared.with_context(|| {
         format!("{shown} is a link, and the fleet has no {SHARED}/ folder for it to lead to")
     })?;
     let file = match link.canonicalize() {
         Err(e) if e.kind() == ErrorKind::NotFound => bail!("{shown} leads nowhere"),
         file => file.with_context(|| format!("following {shown}"))?,
     };
-    if !file.starts_with(&shared) {
+    if !file.starts_with(shared) {
         bail!("{shown} leads out of {SHARED}/");
     }
     if file.is_dir() {
@@ -282,12 +328,25 @@ fn links(fleet_dir: &Path) -> Result<Vec<PathBuf>> {
 
 fn links_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
     let mut links = Vec::new();
-    for rel in walk::files(dir)? {
-        let path = dir.join(rel);
-        if wanted(&path) && fs::symlink_metadata(&path)?.is_symlink() {
-            links.push(path);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Some(entries) = file::if_found(fs::read_dir(&current))
+            .with_context(|| format!("reading {}", current.display()))?
+        else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_symlink() && wanted(&path) {
+                links.push(path);
+            }
         }
     }
+    links.sort();
     Ok(links)
 }
 

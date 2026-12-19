@@ -45,7 +45,7 @@ pub fn unknown(
             .with_context(|| format!("reading {}", root.display()))?
             .dev(),
     };
-    visit(root, &rules, &mut walk);
+    visit(root, true, &rules, &mut walk);
     walk.unknown.sort();
     walk.unreadable.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walk)
@@ -66,20 +66,24 @@ enum Entry {
     Unreadable(io::Error),
 }
 
-fn listing(dir: &Path, rules: &Rules) -> io::Result<Vec<(PathBuf, Entry)>> {
+fn listing(dir: &Path, open: bool, rules: &Rules) -> io::Result<Vec<(PathBuf, Entry)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if rules.known.contains(&path) || (rules.skip)(&path) {
+        if (open && rules.known.contains(&path)) || (rules.skip)(&path) {
             continue;
         }
-        let kind = match entry.metadata() {
+        let kind = match entry.file_type() {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => Entry::Unreadable(e),
-            Ok(meta) if meta.is_dir() && meta.dev() != rules.device => Entry::Elsewhere,
-            Ok(meta) if meta.is_dir() => Entry::Dir,
-            Ok(meta) if meta.is_file() || meta.is_symlink() => Entry::File,
+            Ok(ft) if ft.is_dir() => match entry.metadata() {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => Entry::Unreadable(e),
+                Ok(meta) if meta.dev() != rules.device => Entry::Elsewhere,
+                Ok(_) => Entry::Dir,
+            },
+            Ok(ft) if ft.is_file() || ft.is_symlink() => Entry::File,
             Ok(_) => Entry::Elsewhere,
         };
         found.push((path, kind));
@@ -87,25 +91,64 @@ fn listing(dir: &Path, rules: &Rules) -> io::Result<Vec<(PathBuf, Entry)>> {
     Ok(found)
 }
 
-fn visit(dir: &Path, rules: &Rules, walk: &mut Walk) {
-    let entries = match listing(dir, rules) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    Nothing,
+    New,
+    Mixed,
+}
+
+fn visit(dir: &Path, open: bool, rules: &Rules, walk: &mut Walk) -> Contents {
+    if !open && (rules.ignored)(dir) {
+        walk.unknown.push(dir.to_path_buf());
+        return Contents::Mixed;
+    }
+    let mark = walk.unknown.len();
+    let entries = match listing(dir, open, rules) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return,
-        Err(e) => return walk.unreadable(dir.to_path_buf(), e),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Contents::Nothing,
+        Err(e) => {
+            walk.unreadable(dir.to_path_buf(), e);
+            return Contents::Mixed;
+        }
     };
+    let mut state = Contents::Nothing;
     for (path, entry) in entries {
         match entry {
             Entry::Elsewhere => {}
-            Entry::Unreadable(e) => walk.unreadable(path, e),
-            Entry::File => walk.unknown.push(path),
-            Entry::Dir if rules.open.contains(&path) => visit(&path, rules, walk),
-            Entry::Dir => match contents(&path, rules) {
-                Contents::Nothing => {}
-                Contents::New => walk.unknown.push(path),
-                Contents::Mixed => visit(&path, rules, walk),
-            },
+            Entry::Unreadable(e) => {
+                walk.unreadable(path, e);
+                state = Contents::Mixed;
+            }
+            Entry::File => {
+                if !open && state != Contents::Mixed && (rules.ignored)(&path) {
+                    state = Contents::Mixed;
+                } else if state == Contents::Nothing {
+                    state = Contents::New;
+                }
+                walk.unknown.push(path);
+            }
+            Entry::Dir => {
+                let child_open = open && rules.open.contains(&path);
+                let child = visit(&path, child_open, rules, walk);
+                if child_open {
+                    state = Contents::Mixed;
+                } else {
+                    match child {
+                        Contents::Nothing => {}
+                        Contents::New if state == Contents::Nothing => state = Contents::New,
+                        Contents::New => {}
+                        Contents::Mixed => state = Contents::Mixed,
+                    }
+                }
+            }
         }
     }
+    if !open && state == Contents::New {
+        walk.unknown.truncate(mark);
+        walk.unknown.push(dir.to_path_buf());
+    }
+    state
 }
 
 impl Walk {
@@ -115,36 +158,6 @@ impl Walk {
             why: error.to_string(),
         });
     }
-}
-
-enum Contents {
-    Nothing,
-    New,
-    Mixed,
-}
-
-fn contents(dir: &Path, rules: &Rules) -> Contents {
-    if (rules.ignored)(dir) {
-        return Contents::New;
-    }
-    let Ok(entries) = listing(dir, rules) else {
-        return Contents::Mixed;
-    };
-    let mut found = Contents::Nothing;
-    for (path, entry) in entries {
-        match entry {
-            Entry::Elsewhere => {}
-            Entry::Unreadable(_) => return Contents::Mixed,
-            _ if (rules.ignored)(&path) => return Contents::Mixed,
-            Entry::File => found = Contents::New,
-            Entry::Dir => match contents(&path, rules) {
-                Contents::Mixed => return Contents::Mixed,
-                Contents::New => found = Contents::New,
-                Contents::Nothing => {}
-            },
-        }
-    }
-    found
 }
 
 pub fn files(root: &Path) -> Result<Vec<PathBuf>> {

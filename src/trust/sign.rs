@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 use ssh_key::{
     HashAlg, LineEnding, PrivateKey, PublicKey, SshSig, private::Ed25519Keypair, rand_core::OsRng,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 pub const KEY: &str = "/etc/mothership/signing";
 const NAMESPACE: &str = "git";
@@ -135,8 +138,13 @@ impl Signer {
 }
 
 pub fn distinct(signers: &[Signer], recovery: Option<&Signer>) -> Result<()> {
-    for (i, signer) in signers.iter().enumerate() {
-        if let Some(other) = signers[..i].iter().find(|other| other.key == signer.key) {
+    let mut seen: HashSet<&PublicKey> = HashSet::with_capacity(signers.len());
+    for signer in signers {
+        if !seen.insert(&signer.key) {
+            let other = signers
+                .iter()
+                .find(|other| other.key == signer.key)
+                .expect("duplicate key was just found");
             bail!(
                 "{MACHINES}/ lists one signing key twice, as {} and {}",
                 other.name,

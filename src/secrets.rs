@@ -68,6 +68,10 @@ pub fn public(key: &x25519::Identity) -> String {
     key.to_public().to_string()
 }
 
+pub fn parse_key_bytes(text: &[u8], shown: &Path) -> Result<x25519::Identity> {
+    parse_key(text, shown)
+}
+
 fn parse_key(text: &[u8], shown: &Path) -> Result<x25519::Identity> {
     String::from_utf8_lossy(text)
         .lines()

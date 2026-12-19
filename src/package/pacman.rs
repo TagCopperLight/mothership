@@ -4,7 +4,11 @@ use crate::{
     util::parallel,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    path::Path,
+};
 
 const LOCAL: &str = "/var/lib/pacman/local";
 const CACHE: &str = "/var/cache/pacman/pkg";
@@ -12,6 +16,14 @@ const OLD_LISTS: &str = "If a download failed, this machine's package lists are 
                          mirrors: upgrade the system, then apply again.";
 
 pub fn load() -> Result<Vec<Package>> {
+    load_with(true)
+}
+
+pub fn load_meta() -> Result<Vec<Package>> {
+    load_with(false)
+}
+
+fn load_with(with_files: bool) -> Result<Vec<Package>> {
     let mut dirs = Vec::new();
     for entry in fs::read_dir(LOCAL).with_context(|| format!("reading {LOCAL}"))? {
         let dir = entry?.path();
@@ -20,50 +32,95 @@ pub fn load() -> Result<Vec<Package>> {
         }
     }
     dirs.sort();
-    parallel::map(&dirs, |dir| package(dir))
+    parallel::map(&dirs, |dir| package(dir, with_files))
 }
 
-fn package(dir: &Path) -> Result<Package> {
+fn package(dir: &Path, with_files: bool) -> Result<Package> {
     let read = |name| {
         let path = dir.join(name);
         fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
     };
     let desc = read("desc")?;
-    let files = read("files")?;
+    let files = match with_files {
+        true => read("files")?,
+        false => String::new(),
+    };
     parse(&desc, &files).with_context(|| format!("reading {}", dir.display()))
 }
 
-fn parse(desc: &str, files: &str) -> Result<Package> {
-    let field = |name| {
-        section(desc, name)
-            .next()
-            .with_context(|| format!("desc has no %{name}%"))
-    };
-    let name = field("NAME")?.to_owned();
-    let archive = format!(
-        "{name}-{}-{}.pkg.tar.zst",
-        field("VERSION")?,
-        field("ARCH")?
-    );
-    let backups = section(files, "BACKUP")
-        .map(|line| {
-            let (path, md5) = line
-                .split_once('\t')
-                .with_context(|| format!("a %BACKUP% line has no hash: {line}"))?;
-            Ok(Backup {
-                path: Path::new("/").join(path),
-                md5: md5.to_owned(),
-                origin: Origin::Archive,
-            })
-        })
-        .collect::<Result<_>>()?;
+fn parse(desc: &str, files_text: &str) -> Result<Package> {
+    let mut name: Option<&str> = None;
+    let mut version: Option<&str> = None;
+    let mut arch: Option<&str> = None;
+    let mut description = "";
+    let mut explicit = true;
+    let mut depends = Vec::new();
+    let mut provides = Vec::new();
+    let mut current = "";
+    for line in desc.lines() {
+        if line.is_empty() {
+            current = "";
+        } else if line.starts_with('%') && line.ends_with('%') {
+            current = &line[1..line.len() - 1];
+        } else {
+            match current {
+                "NAME" if name.is_none() => name = Some(line),
+                "VERSION" if version.is_none() => version = Some(line),
+                "ARCH" if arch.is_none() => arch = Some(line),
+                "DESC" if description.is_empty() => description = line,
+                "REASON" => explicit = line != "1",
+                "DEPENDS" => {
+                    if let Some(dep) = line.split(['<', '>', '=']).next() {
+                        depends.push(dep.to_owned());
+                    }
+                }
+                "PROVIDES" => {
+                    if let Some(dep) = line.split(['<', '>', '=']).next() {
+                        provides.push(dep.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let name = name.context("desc has no %NAME%")?.to_owned();
+    let version = version.context("desc has no %VERSION%")?;
+    let arch = arch.context("desc has no %ARCH%")?;
+    let archive = format!("{name}-{version}-{arch}.pkg.tar.zst");
+
+    let mut files = Vec::new();
+    let mut backups = Vec::new();
+    let mut current = "";
+    for line in files_text.lines() {
+        if line.is_empty() {
+            current = "";
+        } else if line.starts_with('%') && line.ends_with('%') {
+            current = &line[1..line.len() - 1];
+        } else {
+            match current {
+                "FILES" => files.push(format!("/{line}")),
+                "BACKUP" => {
+                    let (path, md5) = line
+                        .split_once('\t')
+                        .with_context(|| format!("a %BACKUP% line has no hash: {line}"))?;
+                    backups.push(Backup {
+                        path: Path::new("/").join(path),
+                        md5: md5.to_owned(),
+                        origin: Origin::Archive,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
     Ok(Package {
-        description: section(desc, "DESC").next().unwrap_or_default().to_owned(),
-        explicit: section(desc, "REASON").next() != Some("1"),
+        description: description.to_owned(),
+        explicit,
         required: false,
-        files: section(files, "FILES").map(|f| format!("/{f}")).collect(),
-        depends: names(desc, "DEPENDS"),
-        provides: names(desc, "PROVIDES"),
+        files,
+        depends,
+        provides,
         groups: Vec::new(),
         backups,
         archive: Archive {
@@ -74,6 +131,7 @@ fn parse(desc: &str, files: &str) -> Result<Package> {
     })
 }
 
+#[cfg(test)]
 fn names(desc: &str, field: &str) -> Vec<String> {
     section(desc, field)
         .filter_map(|dep| dep.split(['<', '>', '=']).next())
@@ -81,6 +139,7 @@ fn names(desc: &str, field: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn section<'a>(text: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
     let header = format!("%{name}%");
     text.lines()
@@ -196,11 +255,12 @@ pub fn uninstall(keep: &[&str], names: &[&str]) -> Result<BTreeSet<String>> {
 }
 
 fn remove_unneeded(names: &[&str]) -> Result<BTreeSet<String>> {
-    let unneeded = String::from_utf8(cmd::bytes_allowing_exit(As::Root, "pacman", &["-Qdtq"], 1)?)?;
+    let text = String::from_utf8(cmd::bytes_allowing_exit(As::Root, "pacman", &["-Qdtq"], 1)?)?;
+    let unneeded_set: HashSet<&str> = text.lines().collect();
     let unneeded: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|name| unneeded.lines().any(|line| line == *name))
+        .filter(|name| unneeded_set.contains(*name))
         .collect();
     if !unneeded.is_empty() {
         cmd::root("pacman", &[&["-Rs", "--noconfirm"], &unneeded[..]].concat())?;
