@@ -251,3 +251,20 @@ fn a_major_topic_names_the_service_and_image_or_the_release() {
         "majors/psst"
     );
 }
+
+#[test]
+fn major_topics_never_repeat_a_word_the_service_and_image_share() {
+    let cases = [
+        (("app/immich", "immich-server"), "majors/immich-server"),
+        (
+            ("app/immich", "immich-machine-learning"),
+            "majors/immich-machine-learning",
+        ),
+        (("app/caddy", "caddy"), "majors/caddy"),
+        (("app/hop-web", "web"), "majors/hop-web"),
+        (("app/gateway", "caddy"), "majors/gateway-caddy"),
+    ];
+    for ((service, image), expected) in cases {
+        assert_eq!(topic(&key(service, image)), expected);
+    }
+}
