@@ -191,7 +191,7 @@ impl Docker {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        const FORMAT: &str = r#"{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},"State":{"Status":{{json .State.Status}},"ExitCode":{{.State.ExitCode}},"Pid":{{.State.Pid}},"Health":{{if .State.Health}}{"Status":{{json .State.Health.Status}}}{{else}}null{{end}}},"RestartCount":{{.RestartCount}},"Config":{"Labels":{{json .Config.Labels}}}}"#;
+        const FORMAT: &str = r#"{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},"State":{{json .State}},"RestartCount":{{.RestartCount}},"Config":{"Labels":{{json .Config.Labels}}}}"#;
         let args = [&["container", "inspect", "--format", FORMAT][..], &ids].concat();
         let out = String::from_utf8(self.query(&args)?)?;
         out.lines()

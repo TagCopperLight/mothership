@@ -173,3 +173,11 @@ fn a_file_comes_out_of_docker_cp_s_archive() {
     assert_eq!(untar(&archive).unwrap(), b"root:x:0:0::/root:/bin/sh\n");
     assert!(untar(&[0; 1024]).is_err());
 }
+
+#[test]
+fn a_container_without_a_healthcheck_reads_without_health() {
+    let line = r#"{"Id":"37e5","Name":"/web-1","Image":"sha256:deac","State":{"Status":"running","Running":true,"ExitCode":0,"Pid":42,"StartedAt":"2026-12-20T08:00:00Z"},"RestartCount":0,"Config":{"Labels":null}}"#;
+    let container: Container = serde_json::from_str(line).unwrap();
+    assert_eq!(container.state.status, "running");
+    assert!(container.state.health.is_none());
+}
