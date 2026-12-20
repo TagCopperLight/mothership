@@ -161,8 +161,14 @@ impl Root {
     pub fn output<S: AsRef<OsStr>>(&self, snapshot: &Snapshot, args: &[S]) -> Result<Vec<u8>> {
         let (command, run) = self.command(None, snapshot, args)?;
         let out = cmd::output(command, "chezmoi", args)?;
-        run.finish(&self.user)?;
+        run.close()?;
         Ok(out)
+    }
+
+    pub fn run_plain<S: AsRef<OsStr>>(&self, snapshot: &Snapshot, args: &[S]) -> Result<()> {
+        let (command, run) = self.command(None, snapshot, args)?;
+        cmd::output(command, "chezmoi", args)?;
+        run.finish(&self.user)
     }
 
     pub fn run<S: AsRef<OsStr>>(
@@ -236,13 +242,17 @@ struct Run {
 }
 
 impl Run {
+    fn close(self) -> Result<()> {
+        self.dir
+            .close()
+            .context("removing chezmoi's temporary folder")
+    }
+
     fn finish(self, user: &User) -> Result<()> {
         if self.state.exists() {
             user.write(&user.home.join(STATE), &fs::read(&self.state)?)?;
         }
-        self.dir
-            .close()
-            .context("removing chezmoi's temporary folder")
+        self.close()
     }
 }
 
@@ -250,11 +260,8 @@ pub fn init(user: &User, config: &ChezmoiConfig) -> Result<()> {
     user.write(&user.home.join(CONFIG), config_text(config)?.as_bytes())
 }
 
-pub fn configured(user: &User, config: &ChezmoiConfig) -> Result<bool> {
-    let Some(text) = user.read(&user.home.join(CONFIG))? else {
-        return Ok(false);
-    };
-    Ok(String::from_utf8_lossy(&text) == config_text(config)?)
+pub fn config_text_for(config: &ChezmoiConfig) -> Result<String> {
+    config_text(config)
 }
 
 fn config_text(config: &ChezmoiConfig) -> Result<String> {
@@ -302,32 +309,35 @@ pub struct Target {
 }
 
 pub fn target_of(source: &Path) -> Target {
-    let mut parts: Vec<String> = Vec::new();
+    let mut path = PathBuf::new();
     let mut encrypted = false;
     let mut private = false;
-    for part in source.iter() {
-        let mut name = part.to_string_lossy().into_owned();
+    let mut iter = source.iter().peekable();
+    while let Some(part) = iter.next() {
+        let lossy = part.to_string_lossy();
+        let mut name = lossy.as_ref();
         private = false;
         while let Some(rest) = ATTRIBUTES.iter().find_map(|a| name.strip_prefix(a)) {
             encrypted |= name.starts_with(ENCRYPTED);
             private |= name.starts_with(PRIVATE);
-            name = rest.to_owned();
+            name = rest;
         }
-        parts.push(match name.strip_prefix("dot_") {
-            Some(rest) => format!(".{rest}"),
-            None => name,
-        });
-    }
-    if let Some(last) = parts.last_mut() {
-        while let Some(rest) = last
-            .strip_suffix(secrets::AGE)
-            .or_else(|| last.strip_suffix(TEMPLATE))
-        {
-            *last = rest.to_owned();
+        let is_last = iter.peek().is_none();
+        if is_last {
+            while let Some(rest) = name
+                .strip_suffix(secrets::AGE)
+                .or_else(|| name.strip_suffix(TEMPLATE))
+            {
+                name = rest;
+            }
+        }
+        match name.strip_prefix("dot_") {
+            Some(rest) => path.push(format!(".{rest}")),
+            None => path.push(name),
         }
     }
     Target {
-        path: parts.iter().collect(),
+        path,
         encrypted,
         private,
     }

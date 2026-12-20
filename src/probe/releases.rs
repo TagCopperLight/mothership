@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub struct Watched {
     pub folder: String,
@@ -70,16 +70,25 @@ pub struct Update {
 }
 
 pub fn watched(git: &Git, commit: &str, owner: Option<&str>) -> Result<Vec<Watched>> {
-    let mut watched = Vec::new();
+    let mut entries = Vec::new();
+    let mut specs = Vec::new();
     for path in [git.files(commit, TYPES)?, git.files(commit, LAYERS)?].concat() {
         if !release::is_system_toml(&path) {
             continue;
         }
-        let path = path.to_str().context("a system.toml's path is UTF-8")?;
-        let folder = path
+        let path_str = path.to_str().context("a system.toml's path is UTF-8")?;
+        let folder = path_str
             .strip_suffix(&format!("/{SYSTEM_TOML}"))
-            .expect("is_system_toml");
-        let text = git.blob(commit, path)?.context("ls-tree listed it")?;
+            .expect("is_system_toml")
+            .to_owned();
+        specs.push(format!("{commit}:{path_str}"));
+        entries.push((folder, path_str.to_owned()));
+    }
+    let blobs = git.objects_batch(&specs)?;
+    let mut watched = Vec::new();
+    for ((folder, path), blob) in entries.into_iter().zip(blobs) {
+        let bytes = blob.context("ls-tree listed it")?;
+        let text = String::from_utf8(bytes)?;
         let releases = release::parse(&text).with_context(|| format!("parsing {path}"))?;
         for (name, release) in releases {
             let mine = owner.is_some_and(|owner| {
@@ -89,7 +98,7 @@ pub fn watched(git: &Git, commit: &str, owner: Option<&str>) -> Result<Vec<Watch
                     .is_some_and(|(theirs, _)| theirs.eq_ignore_ascii_case(owner))
             });
             watched.push(Watched {
-                folder: folder.to_owned(),
+                folder: folder.clone(),
                 name,
                 release,
                 mine,
@@ -107,8 +116,33 @@ pub fn plan(
     round: Round,
 ) -> Found<Update> {
     let mut found = Found::default();
-    for item in watched.iter().filter(|item| round.covers(item.mine)) {
-        if let Err(e) = watch(item, get, state, now, &mut found) {
+    let active: Vec<&Watched> = watched
+        .iter()
+        .filter(|item| round.covers(item.mine))
+        .collect();
+    if active.is_empty() {
+        return found;
+    }
+    let repos: Vec<&str> = active
+        .iter()
+        .map(|item| item.release.repo.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    type VersionMap = BTreeMap<String, Vec<Asset>>;
+    let fetched: Vec<(&str, Result<VersionMap>)> =
+        crate::util::parallel::map(&repos, |repo| Ok((*repo, versions(get, repo))))
+            .expect("infallible wrapper");
+    let mut by_repo: HashMap<&str, Result<VersionMap, String>> = HashMap::new();
+    for (repo, res) in fetched {
+        by_repo.insert(repo, res.map_err(|e| format!("{e:#}")));
+    }
+    for item in active {
+        let res = match &by_repo[item.release.repo.as_str()] {
+            Ok(vers) => watch(item, vers, state, now, &mut found),
+            Err(msg) => Err(anyhow::anyhow!("{msg}")),
+        };
+        if let Err(e) = res {
             found
                 .failures
                 .push(format!("{} in {}: {e:#}", item.release.repo, item.path()));
@@ -141,14 +175,13 @@ fn versions(get: Get, repo: &str) -> Result<BTreeMap<String, Vec<Asset>>> {
 
 fn watch(
     item: &Watched,
-    get: Get,
+    versions: &BTreeMap<String, Vec<Asset>>,
     state: &mut State,
     now: u64,
     found: &mut Found<Update>,
 ) -> Result<()> {
     let release = &item.release;
     let current = Version::parse(&release.version)?;
-    let versions = versions(get, &release.repo)?;
     let (newer, major) = plan::candidates(&current, versions.keys().cloned().collect());
     plan::note_major(
         state,

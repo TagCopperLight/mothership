@@ -183,6 +183,37 @@ pub fn by_network<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Publ
     deserializer.deserialize_any(Visitor)
 }
 
+pub fn all_addresses() -> Result<BTreeMap<String, Vec<IpAddr>>> {
+    let args = ["-json", "address", "show", "scope", "global"];
+    let out = cmd::bytes(As::Root, "ip", &args)?;
+    #[derive(Deserialize)]
+    struct Link {
+        ifname: String,
+        #[serde(default)]
+        addr_info: Vec<Address>,
+    }
+    #[derive(Deserialize)]
+    struct Address {
+        local: Option<IpAddr>,
+        #[serde(default)]
+        tentative: bool,
+    }
+    let links: Vec<Link> = serde_json::from_slice(&out).context("reading ip's addresses")?;
+    let mut map = BTreeMap::new();
+    for link in links {
+        let addrs: Vec<IpAddr> = link
+            .addr_info
+            .into_iter()
+            .filter(|address| !address.tentative)
+            .filter_map(|address| address.local)
+            .collect();
+        if !addrs.is_empty() {
+            map.insert(link.ifname, addrs);
+        }
+    }
+    Ok(map)
+}
+
 pub fn addresses(interface: &str) -> Result<Vec<IpAddr>> {
     if !Path::new(INTERFACES).join(interface).exists() {
         return Ok(Vec::new());

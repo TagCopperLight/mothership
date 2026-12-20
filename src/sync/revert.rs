@@ -421,9 +421,7 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mod
         )?;
         println!("Restarted {}, where running", readers.join(", "));
     }
-    for unit in units {
-        systemctl(&[], unit)?;
-    }
+    systemctl_batch(&[], &units)?;
     for (name, shell) in users {
         create_user(name, shell.as_deref())?;
     }
@@ -512,16 +510,23 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
             data.as_bytes(),
         )?;
     }
-    for key in dconf_reset {
-        cmd::run(As::User(user), "dconf", &["reset", key])?;
+    match dconf_reset.as_slice() {
+        [] => {}
+        [key] => cmd::run(As::User(user), "dconf", &["reset", key])?,
+        keys => {
+            let args = [
+                &["-c", "for k; do dconf reset \"$k\" || exit 1; done", "sh"][..],
+                keys,
+            ]
+            .concat();
+            cmd::run(As::User(user), "sh", &args)?;
+        }
     }
     if !units.is_empty() {
         let machine = format!("{name}@");
         let scope = ["--user", "--machine", &machine];
         cmd::root("systemctl", &[&scope[..], &["daemon-reload"]].concat())?;
-        for unit in units {
-            systemctl(&scope, unit)?;
-        }
+        systemctl_batch(&scope, &units)?;
     }
     Ok(())
 }
@@ -535,12 +540,28 @@ pub fn create_user(name: &str, shell: Option<&str>) -> Result<()> {
     cmd::root("useradd", &args)
 }
 
-fn systemctl(scope: &[&str], unit: &Unit) -> Result<()> {
-    let (verb, unit) = match unit {
-        Unit::Enable(unit) => ("enable", unit),
-        Unit::Disable(unit) => ("disable", unit),
-    };
-    cmd::root("systemctl", &[scope, &[verb, "--now", "--", unit]].concat())
+fn systemctl_batch(scope: &[&str], units: &[&Unit]) -> Result<()> {
+    let mut enable = Vec::new();
+    let mut disable = Vec::new();
+    for unit in units {
+        match unit {
+            Unit::Enable(u) => enable.push(u.as_str()),
+            Unit::Disable(u) => disable.push(u.as_str()),
+        }
+    }
+    if !enable.is_empty() {
+        cmd::root(
+            "systemctl",
+            &[scope, &["enable", "--now", "--"], &enable[..]].concat(),
+        )?;
+    }
+    if !disable.is_empty() {
+        cmd::root(
+            "systemctl",
+            &[scope, &["disable", "--now", "--"], &disable[..]].concat(),
+        )?;
+    }
+    Ok(())
 }
 
 fn change_etc(fleet: &Fleet, change: &Etc) -> Result<()> {

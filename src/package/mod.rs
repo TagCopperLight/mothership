@@ -86,23 +86,41 @@ impl Distro {
             Distro::Arch => pacman::install(aur, names)?,
             Distro::Debian => apt::install(names)?,
         }
-        Db::load()?.require_installed(names)
+        Db::load_meta()?.require_installed(names)
     }
 
     pub fn uninstall(self, listed: &BTreeSet<String>, names: &[&str]) -> Result<()> {
-        let db = Db::load()?;
+        let db = Db::load_meta()?;
         let keep: Vec<&str> = db
             .packages
             .iter()
+            .filter(|package| !package.explicit && listed.contains(package.name.as_str()))
             .map(|package| package.name.as_str())
-            .filter(|name| listed.contains(*name))
             .collect();
         let removed = match self {
             Distro::Arch => pacman::uninstall(&keep, names)?,
             Distro::Debian => apt::uninstall(&db, &keep, names)?,
         };
-        for name in names.iter().filter(|name| !removed.contains(**name)) {
-            println!("{}", stays(name, &db.needed_by(name)));
+        let remaining: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| !removed.contains(*name))
+            .collect();
+        if !remaining.is_empty() {
+            let users = db.users();
+            for name in remaining {
+                let needed_by: Vec<&str> = db
+                    .index
+                    .get(name)
+                    .map(|&i| {
+                        users[i]
+                            .iter()
+                            .map(|&user| db.packages[user].name.as_str())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                println!("{}", stays(name, &needed_by));
+            }
         }
         Ok(())
     }
@@ -186,6 +204,15 @@ impl Db {
         Ok(Db::new(distro, packages))
     }
 
+    pub fn load_meta() -> Result<Self> {
+        let distro = Distro::here()?;
+        let packages = match distro {
+            Distro::Arch => pacman::load_meta()?,
+            Distro::Debian => dpkg::load_meta()?,
+        };
+        Ok(Db::new(distro, packages))
+    }
+
     pub fn new(distro: Distro, packages: Vec<Package>) -> Self {
         let mut index = HashMap::new();
         for (i, package) in packages.iter().enumerate() {
@@ -253,6 +280,7 @@ impl Db {
             .collect()
     }
 
+    #[cfg(test)]
     fn needed_by(&self, name: &str) -> Vec<&str> {
         let Some(&i) = self.index.get(name) else {
             return Vec::new();

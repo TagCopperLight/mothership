@@ -1,9 +1,10 @@
 use crate::{
     fleet::{Installer, Manager, Tool},
-    system::user::User,
+    system::user::{self, User},
     util::cmd::{self, As},
 };
 use anyhow::Result;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 pub fn install(user: &User, manager: Manager, tool: &Tool) -> Result<()> {
     let spec = spec(manager, tool);
@@ -31,11 +32,32 @@ pub fn run_installer(user: &User, installer: &Installer) -> Result<()> {
 
 const BUN: &str = ".bun/bin/bun";
 pub const BUN_GLOBALS: &str = ".bun/install/global/package.json";
+const USER_BINS: [&str; 3] = [".cargo/bin", ".local/bin", ".bun/bin"];
+
+fn executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
 
 pub fn has(user: &User, manager: Manager) -> bool {
     match manager {
-        Manager::Bun => user.home.join(BUN).exists(),
-        _ => cmd::found(As::User(user), manager.name()),
+        Manager::Bun => user
+            .with_rights(|| Ok(user.home.join(BUN).exists()))
+            .unwrap_or(false),
+        _ => {
+            let name = manager.name();
+            if user::SYSTEM_PATH
+                .split(':')
+                .any(|dir| executable(&Path::new(dir).join(name)))
+            {
+                return true;
+            }
+            user.with_rights(|| {
+                Ok(USER_BINS
+                    .iter()
+                    .any(|bin| executable(&user.home.join(bin).join(name))))
+            })
+            .unwrap_or(false)
+        }
     }
 }
 

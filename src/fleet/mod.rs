@@ -14,11 +14,12 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde::de;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     ops::Deref,
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
 
 pub mod checkout;
@@ -72,6 +73,7 @@ pub struct Fleet {
     keys: Keys,
     root_keys: Keys,
     etc_open: bool,
+    etc_cache: Mutex<HashMap<PathBuf, Vec<u8>>>,
 }
 
 impl Deref for Fleet {
@@ -139,9 +141,10 @@ impl Fleet {
 
     pub fn load_at(dir: &Path) -> Result<Self> {
         let here = Here::load()?;
-        let machine = here.machine(&Machines::load(dir)?)?;
+        let machines = Machines::load(dir)?;
+        let machine = here.machine(&machines)?;
         let admin = checkout::admin()?;
-        let repo = Repo::for_machine(dir.to_path_buf(), &machine)?;
+        let repo = Repo::for_machine_with(dir.to_path_buf(), &machine, machines)?;
         let mut keys = Keys::default();
         let mut root_keys = Keys::default();
         let etc_open = match secrets::root_key()? {
@@ -158,7 +161,17 @@ impl Fleet {
             let Some(user) = user::by_name(&profile.name)? else {
                 continue;
             };
-            let open = match secrets::user_key(&user) {
+            let config = chezmoi_config(&repo, &here.name, profile, &user);
+            let expected_chezmoi = chezmoi::config_text_for(&config)?;
+            let key_path = secrets::key_path(&user);
+            let cfg_path = user.home.join(".config/chezmoi/chezmoi.toml");
+            let (key_res, cfg_bytes) =
+                user.with_rights(|| Ok((file::read(&key_path), file::read(&cfg_path)?)))?;
+            let open = match key_res.and_then(|bytes| {
+                bytes
+                    .map(|bytes| secrets::parse_key_bytes(&bytes, &key_path))
+                    .transpose()
+            }) {
                 Ok(Some(key)) => {
                     let open = repo.opens(&repo.reader(profile), &key);
                     keys.push(key);
@@ -175,7 +188,7 @@ impl Fleet {
                 }
             };
             let chezmoi =
-                chezmoi::configured(&user, &chezmoi_config(&repo, &here.name, profile, &user))?;
+                cfg_bytes.is_some_and(|bytes| String::from_utf8_lossy(&bytes) == expected_chezmoi);
             members.push(Member {
                 profile: profile.clone(),
                 user,
@@ -191,6 +204,7 @@ impl Fleet {
             keys,
             root_keys,
             etc_open,
+            etc_cache: Mutex::new(HashMap::new()),
             members,
         })
     }
@@ -218,18 +232,34 @@ impl Fleet {
     }
 
     pub fn etc_contents(&self, rel: &Path) -> Result<Vec<u8>> {
+        let cached = self.template_etc.contains(rel) || self.secret_etc.contains(rel);
+        if cached
+            && let Some(bytes) = self
+                .etc_cache
+                .lock()
+                .expect("etc_cache lock not poisoned")
+                .get(rel)
+        {
+            return Ok(bytes.clone());
+        }
         let source = self.etc_source(rel);
-        if self.template_etc.contains(rel) {
+        let bytes = if self.template_etc.contains(rel) {
             let text = fs::read_to_string(&source)
                 .with_context(|| format!("reading {}", source.display()))?;
-            return self
-                .render_etc_template(&text)
-                .with_context(|| format!("rendering {}", source.display()));
+            self.render_etc_template(&text)
+                .with_context(|| format!("rendering {}", source.display()))?
+        } else if self.secret_etc.contains(rel) {
+            self.root_keys.decrypt(&source)?
+        } else {
+            return fs::read(&source).with_context(|| format!("reading {}", source.display()));
+        };
+        if cached {
+            self.etc_cache
+                .lock()
+                .expect("etc_cache lock not poisoned")
+                .insert(rel.to_path_buf(), bytes.clone());
         }
-        if self.secret_etc.contains(rel) {
-            return self.root_keys.decrypt(&source);
-        }
-        fs::read(&source).with_context(|| format!("reading {}", source.display()))
+        Ok(bytes)
     }
 
     pub fn render_etc_template(&self, template: &str) -> Result<Vec<u8>> {
@@ -259,10 +289,26 @@ impl Fleet {
 
 impl Repo {
     pub fn for_machine(dir: PathBuf, machine: &Machine) -> Result<Self> {
-        let hardware = hardware::detect(Path::new("/"))?;
-        Repo::new(dir, &machine.device_type, &machine.options, &hardware)
+        let machines = Machines::load(&dir)?;
+        Repo::for_machine_with(dir, machine, machines)
     }
 
+    fn for_machine_with(dir: PathBuf, machine: &Machine, machines: Machines) -> Result<Self> {
+        let hardware = hardware::detect(Path::new("/"))?;
+        let manifest = Manifest::read(&dir)?;
+        homes::check(&dir)?;
+        machines.check(&dir)?;
+        Repo::load_type(
+            dir,
+            &machine.device_type,
+            &machine.options,
+            &hardware,
+            &manifest,
+            machines,
+        )
+    }
+
+    #[cfg(test)]
     pub fn new(
         dir: PathBuf,
         device_type: &str,
@@ -271,6 +317,19 @@ impl Repo {
     ) -> Result<Self> {
         homes::check(&dir)?;
         let manifest = Manifest::read(&dir)?;
+        let machines = Machines::load(&dir)?;
+        machines.check(&dir)?;
+        Repo::load_type(dir, device_type, options, hardware, &manifest, machines)
+    }
+
+    fn load_type(
+        dir: PathBuf,
+        device_type: &str,
+        options: &[String],
+        hardware: &Hardware,
+        manifest: &Manifest,
+        machines: Machines,
+    ) -> Result<Self> {
         let recovery = manifest.recovery();
         let probe_host = manifest.probe_host().map(str::to_owned);
         let applying = manifest.applying().with_context(|| {
@@ -401,8 +460,6 @@ impl Repo {
             system.services.extend(block.services);
         }
         let ignore = Ignore::load(&type_dir.join(IGNORE), Level::Machine)?;
-        let machines = Machines::load(&dir)?;
-        machines.check(&dir)?;
         let profiles = profiles(&dir, &machines, &type_dir)?;
         let services = services::load(&type_dir)?;
         Ok(Repo {
@@ -662,11 +719,32 @@ pub struct EtcFile {
 pub fn etc_files(type_dir: &Path) -> Result<Vec<EtcFile>> {
     let dir = type_dir.join(ETC_DIR);
     let secret_marker = format!("{}/", homes::SECRETS);
-    let mut out = Vec::new();
-    for file in walk::files(&dir)? {
-        if file.starts_with(homes::SECRETS) {
+    let mut rels = Vec::new();
+    let mut stack = vec![dir.clone()];
+    while let Some(current) = stack.pop() {
+        let Some(entries) = file::if_found(fs::read_dir(&current))
+            .with_context(|| format!("reading {}", current.display()))?
+        else {
             continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let rel = path.strip_prefix(&dir)?.to_path_buf();
+            if rel == Path::new(homes::SECRETS) {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() || meta.is_symlink() {
+                rels.push(rel);
+            }
         }
+    }
+    rels.sort();
+    let mut out = Vec::with_capacity(rels.len());
+    for file in rels {
         let source = dir.join(&file);
         let item = if let Some(rel) = file.to_str().and_then(|f| f.strip_suffix(secrets::AGE)) {
             EtcFile {
@@ -780,17 +858,41 @@ fn profiles(fleet_dir: &Path, machines: &Machines, type_dir: &Path) -> Result<Ve
 }
 
 pub fn check_loads(fleet_dir: &Path) -> Result<()> {
-    for type_name in types(fleet_dir)? {
-        Repo::new(
-            fleet_dir.to_path_buf(),
-            &type_name,
-            &[],
-            &Hardware::default(),
-        )
-        .with_context(|| format!("loading the {type_name} type"))?;
-    }
-    for (name, entry) in Machines::load(fleet_dir)?.entries() {
-        Machines::check_options(fleet_dir, entry).with_context(|| format!("loading {name}"))?;
+    let type_names = types(fleet_dir)?;
+    let mut known_options: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let machines = if let Some(first) = type_names.first() {
+        let context = || format!("loading the {first} type");
+        homes::check(fleet_dir).with_context(context)?;
+        let manifest = Manifest::read(fleet_dir).with_context(context)?;
+        let machines = Machines::load(fleet_dir).with_context(context)?;
+        machines.check(fleet_dir).with_context(context)?;
+        for type_name in &type_names {
+            let repo = Repo::load_type(
+                fleet_dir.to_path_buf(),
+                type_name,
+                &[],
+                &Hardware::default(),
+                &manifest,
+                machines.clone(),
+            )
+            .with_context(|| format!("loading the {type_name} type"))?;
+            known_options.insert(type_name.clone(), repo.system.options.into_keys().collect());
+        }
+        machines
+    } else {
+        Machines::load(fleet_dir)?
+    };
+    for (name, entry) in machines.entries() {
+        if let Some(options) = known_options.get(&entry.device_type) {
+            if let Some(option) = entry.options.iter().find(|o| !options.contains(*o)) {
+                return Err(
+                    anyhow::anyhow!("{} has no option {option}", entry.device_type)
+                        .context(format!("loading {name}")),
+                );
+            }
+        } else {
+            Machines::check_options(fleet_dir, entry).with_context(|| format!("loading {name}"))?;
+        }
     }
     Ok(())
 }
@@ -896,6 +998,7 @@ impl Fleet {
             keys: Keys::default(),
             root_keys: Keys::default(),
             etc_open: false,
+            etc_cache: Mutex::new(HashMap::new()),
             members,
         }
     }

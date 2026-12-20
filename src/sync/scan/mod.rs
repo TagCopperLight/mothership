@@ -36,7 +36,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use print::{owner, summary};
-use secret::finish;
+use secret::finish_all;
 use std::{collections::HashSet, fs, path::Path, thread};
 
 pub fn ignored(fleet: &Fleet, item: &Item) -> bool {
@@ -63,10 +63,7 @@ pub fn collect(dir: &Path) -> Result<Report> {
     let items = checks(&fleet, &db, &record, Checks::All)?;
     let (ignored, shown_items): (Vec<Item>, Vec<Item>) =
         items.into_iter().partition(|item| ignored(&fleet, item));
-    let mut shown = Vec::new();
-    for item in shown_items {
-        shown.extend(finish(&fleet, item)?);
-    }
+    let mut shown = finish_all(&fleet, shown_items)?;
     home::offer_sharing(&fleet, &mut shown)?;
     sort(&fleet, &mut shown);
     Ok(Report {
@@ -106,6 +103,10 @@ pub fn checks(fleet: &Fleet, db: &Db, record: &Record, which: Checks) -> Result<
             s.spawn(move || binaries::scan(fleet, ships)),
             s.spawn(move || services::scan(fleet, ships)),
             s.spawn(move || containers(fleet, ships)),
+            s.spawn(move || account::users(fleet)),
+            s.spawn(move || shared::unlinked(fleet)),
+            s.spawn(move || keys::untrusted(fleet)),
+            s.spawn(move || crate::sync::automatic::items(fleet)),
         ];
         for i in 0..fleet.members.len() {
             handles.push(s.spawn(move || member(fleet, ships, i, which)));
@@ -113,10 +114,6 @@ pub fn checks(fleet: &Fleet, db: &Db, record: &Record, which: Checks) -> Result<
         let items = handles.into_iter().map(join).collect::<Result<Vec<_>>>()?;
         Ok::<_, anyhow::Error>(items.into_iter().flatten().collect::<Vec<_>>())
     })?;
-    items.extend(account::users(fleet)?);
-    items.extend(shared::unlinked(fleet)?);
-    items.extend(keys::untrusted(fleet)?);
-    items.extend(crate::sync::automatic::items(fleet)?);
     for item in &mut items {
         let user = item.member.map(|i| fleet.members[i].name.as_str());
         if item.section == Section::Machine
@@ -180,7 +177,7 @@ fn tracked(fleet: &Fleet, member: &Member, which: Checks) -> Result<Vec<Item>> {
                 .reverting(revert::User::InitChezmoi),
         ]);
     }
-    let chezmoi = files::Chezmoi::load(member)?;
+    let chezmoi = files::Chezmoi::load(member, which)?;
     let mut items = files::scan(fleet, member, &chezmoi)?;
     if which == Checks::All {
         let managed = &chezmoi.managed;

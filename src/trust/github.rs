@@ -121,33 +121,56 @@ pub fn add(admin: &User, keys: &[Key]) -> Result<()> {
     let Some(repo) = fleet_repo(admin)? else {
         return Ok(());
     };
-    let mut failed: Vec<(&Key, String)> = Vec::new();
-    for kind in ALL {
-        let wanted: Vec<&Key> = keys.iter().filter(|key| key.kind == kind).collect();
-        if wanted.is_empty() {
-            continue;
+    type AddOutcome<'a> = (Vec<String>, Vec<(&'a Key, String)>);
+    let results: Vec<AddOutcome<'_>> = std::thread::scope(|s| {
+        let handles: Vec<_> = ALL
+            .into_iter()
+            .map(|kind| {
+                let repo = repo.as_str();
+                s.spawn(move || {
+                    let wanted: Vec<&Key> = keys.iter().filter(|key| key.kind == kind).collect();
+                    if wanted.is_empty() {
+                        return (Vec::new(), Vec::new());
+                    }
+                    let known = match listed(admin, kind, repo) {
+                        Ok(known) => known,
+                        Err(e) => {
+                            let failed =
+                                wanted.iter().map(|key| (*key, format!("{e:#}"))).collect();
+                            return (Vec::new(), failed);
+                        }
+                    };
+                    let mut ok = Vec::new();
+                    let mut failed = Vec::new();
+                    for key in missing(&wanted, &known) {
+                        let title = format!("title={}", key.title);
+                        let public = format!("key={}", key.public);
+                        let mut args = vec!["-f", &title, "-f", &public];
+                        if kind == Use::Deploy {
+                            args.extend(["-F", "read_only=false"]);
+                        }
+                        let endpoint = kind.endpoint(repo);
+                        args.push(&endpoint);
+                        match gh(admin, &args) {
+                            Ok(()) => ok.push(format!("GitHub has {} now.", key.title)),
+                            Err(e) => failed.push((key, format!("{e:#}"))),
+                        }
+                    }
+                    (ok, failed)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    let mut failed = Vec::new();
+    for (ok, errs) in results {
+        for line in ok {
+            println!("{line}");
         }
-        let known = match listed(admin, kind, &repo) {
-            Ok(known) => known,
-            Err(e) => {
-                failed.extend(wanted.iter().map(|key| (*key, format!("{e:#}"))));
-                continue;
-            }
-        };
-        for key in missing(&wanted, &known) {
-            let title = format!("title={}", key.title);
-            let public = format!("key={}", key.public);
-            let mut args = vec!["-f", &title, "-f", &public];
-            if kind == Use::Deploy {
-                args.extend(["-F", "read_only=false"]);
-            }
-            let endpoint = kind.endpoint(&repo);
-            args.push(&endpoint);
-            match gh(admin, &args) {
-                Ok(()) => println!("GitHub has {} now.", key.title),
-                Err(e) => failed.push((key, format!("{e:#}"))),
-            }
-        }
+        failed.extend(errs);
     }
     if !failed.is_empty() {
         println!(
@@ -166,32 +189,51 @@ pub fn remove(admin: &User, host: &str) -> Result<()> {
     let Some(repo) = fleet_repo(admin)? else {
         return Ok(());
     };
-    for kind in ALL {
-        let dropped = listed(admin, kind, &repo).and_then(|known| {
-            for (id, title) in retired(host, kind, &known) {
-                gh(
-                    admin,
-                    &[
-                        "--method",
-                        "DELETE",
-                        &format!("{}/{id}", kind.endpoint(&repo)),
-                    ],
-                )?;
-                println!("GitHub drops {title} now.");
-            }
-            Ok(())
-        });
-        if let Err(e) = dropped {
-            let named = match kind {
-                Use::Login | Use::Deploy => format!("named {}", title(host, "…")),
-                Use::Signing => format!("named {host}"),
-            };
-            println!(
-                "{}'s gh couldn't remove the {} keys {named} from GitHub, so remove them at \
-                 {KEYS_PAGE}: {e:#}",
-                admin.name,
-                kind.shown()
-            );
+    let outputs: Vec<Vec<String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = ALL
+            .into_iter()
+            .map(|kind| {
+                let repo = repo.as_str();
+                s.spawn(move || {
+                    let mut lines = Vec::new();
+                    let dropped = listed(admin, kind, repo).and_then(|known| {
+                        for (id, title) in retired(host, kind, &known) {
+                            gh(
+                                admin,
+                                &[
+                                    "--method",
+                                    "DELETE",
+                                    &format!("{}/{id}", kind.endpoint(repo)),
+                                ],
+                            )?;
+                            lines.push(format!("GitHub drops {title} now."));
+                        }
+                        Ok(())
+                    });
+                    if let Err(e) = dropped {
+                        let named = match kind {
+                            Use::Login | Use::Deploy => format!("named {}", title(host, "…")),
+                            Use::Signing => format!("named {host}"),
+                        };
+                        lines.push(format!(
+                            "{}'s gh couldn't remove the {} keys {named} from GitHub, so remove them at \
+                             {KEYS_PAGE}: {e:#}",
+                            admin.name,
+                            kind.shown()
+                        ));
+                    }
+                    lines
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    for lines in outputs {
+        for line in lines {
+            println!("{line}");
         }
     }
     Ok(())

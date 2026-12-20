@@ -74,24 +74,26 @@ pub fn scan(member: &Member, ships: &Ships) -> Result<Vec<Item>> {
     let joined = user::joined(&user.name)?;
     let actual: Vec<&str> = joined.iter().map(|g| g.name.as_str()).collect();
     let declared = &config.groups;
-    let created = shipped_groups(ships)?;
-    items.extend(
-        actual
-            .iter()
-            .filter(|g| !declared.iter().any(|d| d == *g))
-            .map(|g| {
-                let item = Item::new(Kind::Account, Change::Added, format!("group {g}"), "joined")
-                    .reverting(User::Leave(g.to_string()));
-                if created.contains(*g) {
-                    item.with(Add::Declare {
-                        key: Key::Groups,
-                        name: g.to_string(),
-                    })
-                } else {
-                    item.because("no package the fleet lists creates this group")
-                }
-            }),
-    );
+    let undeclared: Vec<&str> = actual
+        .iter()
+        .copied()
+        .filter(|g| !declared.iter().any(|d| d == g))
+        .collect();
+    if !undeclared.is_empty() {
+        let created = shipped_groups(ships)?;
+        items.extend(undeclared.into_iter().map(|g| {
+            let item = Item::new(Kind::Account, Change::Added, format!("group {g}"), "joined")
+                .reverting(User::Leave(g.to_string()));
+            if created.contains(g) {
+                item.with(Add::Declare {
+                    key: Key::Groups,
+                    name: g.to_string(),
+                })
+            } else {
+                item.because("no package the fleet lists creates this group")
+            }
+        }));
+    }
     items.extend(
         declared
             .iter()

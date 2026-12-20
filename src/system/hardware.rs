@@ -1,7 +1,12 @@
 use crate::{util::file, util::walk};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, de};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{BufRead, BufReader},
+    path::Path,
+};
 
 #[derive(Default, Debug, PartialEq)]
 pub struct Hardware {
@@ -56,12 +61,16 @@ pub fn detect(root: &Path) -> Result<Hardware> {
 
 fn cpu(root: &Path) -> Result<Option<String>> {
     let path = root.join("proc/cpuinfo");
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(text
-        .lines()
-        .find_map(|line| line.strip_prefix("vendor_id"))
-        .and_then(|rest| rest.split(':').nth(1))
-        .map(|vendor| vendor.trim().to_owned()))
+    let file = fs::File::open(&path).with_context(|| format!("reading {}", path.display()))?;
+    for line in BufReader::new(file).lines() {
+        let line = line.with_context(|| format!("reading {}", path.display()))?;
+        if let Some(rest) = line.strip_prefix("vendor_id")
+            && let Some(vendor) = rest.split(':').nth(1)
+        {
+            return Ok(Some(vendor.trim().to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn gpus(root: &Path) -> Result<BTreeSet<u16>> {

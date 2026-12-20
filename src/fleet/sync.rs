@@ -6,13 +6,18 @@ use super::{
 use crate::{
     services::confirm,
     system::user::User,
-    trust::sign::Signer,
+    trust::sign::{Commit, Signer},
     trust::verify::{self, Refused},
-    util::cmd::{self, As},
+    util::cmd,
     util::file,
+    util::style,
 };
 use anyhow::{Context, Result, bail};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub const CURRENT: &str = "/var/lib/mothership/current";
 pub const CHECKED: &str = "refs/mothership/checked";
@@ -55,6 +60,7 @@ pub fn sync_from(admin: &User, remote: Remote, anchor: Anchor) -> Result<Sync> {
     let (main, tip) = fetch(&git, admin, remote)?;
     let before = git.rev(CHECKED)?;
     let fresh = before.is_none() || matches!(anchor, Anchor::Tip);
+    let previous = before.clone();
     let anchor = match (anchor, before) {
         (Anchor::Kept, Some(checked)) => checked,
         (Anchor::Kept, None) => {
@@ -78,7 +84,9 @@ pub fn sync_from(admin: &User, remote: Remote, anchor: Anchor) -> Result<Sync> {
     }
     let checked = verify::check(&git, &anchor, &tip)?;
     confirm::note_unconfirmed(&git, &checked.steps)?;
-    git.out(&["update-ref", CHECKED, &checked.commit])?;
+    if previous.as_deref() != Some(checked.commit.as_str()) {
+        git.out(&["update-ref", CHECKED, &checked.commit])?;
+    }
     export(&git, &checked.commit)?;
     if checked.commit != main
         && git.is_ancestor(&main, &checked.commit)?
@@ -95,13 +103,18 @@ pub fn sync_from(admin: &User, remote: Remote, anchor: Anchor) -> Result<Sync> {
 }
 
 fn newest_signed(git: &Git, tip: &str, signer: &Signer) -> Result<String> {
-    for commit in git.out(&["rev-list", "--first-parent", tip])?.lines() {
-        if git
-            .commit(commit)?
-            .signer(std::slice::from_ref(signer))
-            .is_some()
-        {
-            return Ok(commit.to_owned());
+    let list = git.out(&["rev-list", "--first-parent", tip])?;
+    let commits: Vec<String> = list.lines().map(str::to_owned).collect();
+    for chunk in commits.chunks(64) {
+        let objects = git.objects_batch(chunk)?;
+        for (commit, bytes) in chunk.iter().zip(objects) {
+            let bytes = bytes.with_context(|| format!("missing commit {commit}"))?;
+            if Commit::parse(&bytes)?
+                .signer(std::slice::from_ref(signer))
+                .is_some()
+            {
+                return Ok(commit.clone());
+            }
         }
     }
     bail!(
@@ -145,6 +158,7 @@ pub fn tips(git: &Git) -> Result<(String, String)> {
         .rev(MAIN)?
         .with_context(|| format!("{DIR} has no main branch"))?;
     let tip = match git.rev(ORIGIN)? {
+        Some(origin) if origin == main => origin,
         Some(origin) if git.is_ancestor(&main, &origin)? => origin,
         Some(origin) if git.is_ancestor(&origin, &main)? => main.clone(),
         Some(_) => bail!("main and origin/main have split in {DIR}: merge or rebase them"),
@@ -212,14 +226,37 @@ pub fn extract(git: &Git, commit: &str, done: &Path) -> Result<()> {
         fs::remove_dir_all(&partial)?;
     }
     fs::create_dir(&partial)?;
-    let tar = cmd::output(git.command(&["archive", commit]), "git", &["archive"])?;
-    let into = partial.to_string_lossy();
-    cmd::with_input(
-        As::Root,
-        "tar",
-        &["-x", "--no-same-owner", "-C", &into],
-        &tar,
-    )?;
+    let mut archive = git
+        .command(&["archive", commit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running git archive")?;
+    let pipe = archive.stdout.take().expect("git archive stdout is piped");
+    let tar_out = Command::new("tar")
+        .args(["-x", "--no-same-owner", "-C"])
+        .arg(&partial)
+        .stdin(Stdio::from(pipe))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .context("running tar")?;
+    let archive_out = archive
+        .wait_with_output()
+        .context("waiting for git archive")?;
+    if !archive_out.status.success() {
+        bail!(
+            "git archive failed: {}",
+            style::clean(String::from_utf8_lossy(&archive_out.stderr).trim())
+        );
+    }
+    if !tar_out.status.success() {
+        bail!(
+            "tar -x failed: {}",
+            style::clean(String::from_utf8_lossy(&tar_out.stderr).trim())
+        );
+    }
     fs::rename(&partial, done)?;
     Ok(())
 }

@@ -209,7 +209,9 @@ impl<'a> Answers<'a> {
             }
             Answer::Pass => "passed",
         };
-        if let Some(why) = stage.keep_if_signable(signer)? {
+        if !matches!(answer, Answer::Pass | Answer::Revert)
+            && let Some(why) = stage.keep_if_signable(signer)?
+        {
             return Ok(Outcome::Unsignable(why));
         }
         self.reverts.extend(

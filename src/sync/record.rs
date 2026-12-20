@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -102,13 +102,18 @@ impl Record {
             },
             Machine::Etc(Etc::Restore { path, .. }) => self.unchanged(path)?,
             Machine::Etc(Etc::Delete(path)) if path.is_dir() => {
-                self.etc.keys().any(|written| written.starts_with(path))
-                    && walk::files(path)?
-                        .iter()
-                        .map(|file| self.unchanged(&path.join(file)))
-                        .collect::<Result<Vec<_>>>()?
-                        .into_iter()
-                        .all(|unchanged| unchanged)
+                if !self.etc.keys().any(|written| written.starts_with(path)) {
+                    false
+                } else {
+                    let mut all_unchanged = true;
+                    for file in walk::files(path)? {
+                        if !self.unchanged(&path.join(file))? {
+                            all_unchanged = false;
+                            break;
+                        }
+                    }
+                    all_unchanged
+                }
             }
             Machine::Etc(Etc::Delete(path)) => self.unchanged(path)?,
             Machine::Binary(Binary::Write(path)) => match hash::sha256_file(path)? {
@@ -171,11 +176,36 @@ impl Record {
         Ok(self.etc.contains_key(path) && hash(path)?.as_ref() == self.etc.get(path))
     }
 
+    #[cfg(test)]
     pub fn after(
         fleet: &Fleet,
         before: &Record,
         etc_root: &Path,
         skipped: &Skipped,
+    ) -> Result<Record> {
+        let all_members: HashSet<usize> = (0..fleet.members.len()).collect();
+        Record::after_with(
+            fleet,
+            before,
+            etc_root,
+            skipped,
+            true,
+            &HashSet::new(),
+            &all_members,
+            &HashSet::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn after_with(
+        fleet: &Fleet,
+        before: &Record,
+        etc_root: &Path,
+        skipped: &Skipped,
+        mutated_binaries: bool,
+        scanned_binary_issues: &HashSet<String>,
+        mutated_dconf: &HashSet<usize>,
+        scanned_dconf_issues: &HashSet<usize>,
     ) -> Result<Record> {
         let mut etc = BTreeMap::new();
         for rel in &fleet.etc {
@@ -192,14 +222,23 @@ impl Record {
         }
         let mut binaries = BTreeMap::new();
         for (release_name, release) in &fleet.system.releases {
+            let rolled_back = scanned_binary_issues.contains(&format!("release {release_name}"));
             for (name, binary) in &release.binaries {
                 let wanted = binary
                     .here()
                     .with_context(|| format!("releases.{release_name}.binaries.{name}"))?;
                 let path = crate::release::path(name);
-                let entry = match hash::sha256_file(&path)? {
-                    Some(actual) if actual == wanted.sha256 => Some(actual),
-                    _ => before.binaries.get(&path).cloned(),
+                let subject = path.display().to_string();
+                let entry = if !mutated_binaries
+                    && !rolled_back
+                    && !scanned_binary_issues.contains(&subject)
+                {
+                    Some(wanted.sha256.clone())
+                } else {
+                    match hash::sha256_file(&path)? {
+                        Some(actual) if actual == wanted.sha256 => Some(actual),
+                        _ => before.binaries.get(&path).cloned(),
+                    }
                 };
                 binaries.extend(entry.map(|entry| (path, entry)));
             }
@@ -213,22 +252,25 @@ impl Record {
         for (i, member) in fleet.members.iter().enumerate() {
             let config = &member.config;
             let old = before.users.get(&member.name).unwrap_or(&empty);
-            let actual_dconf = if member.dconf.is_empty() {
+            let dconf = if member.dconf.is_empty() {
                 dconf::Entries::new()
+            } else if !mutated_dconf.contains(&i) && !scanned_dconf_issues.contains(&i) {
+                member.dconf.clone()
             } else {
-                dconf::dump(member.user())?
-            };
-            let mut dconf = dconf::Entries::new();
-            for (key, wanted_val) in &member.dconf {
-                let entry = if actual_dconf.get(key) == Some(wanted_val) {
-                    Some(wanted_val.clone())
-                } else {
-                    old.dconf.get(key).cloned()
-                };
-                if let Some(entry) = entry {
-                    dconf.insert(key.clone(), entry);
+                let actual_dconf = dconf::dump(member.user())?;
+                let mut dconf = dconf::Entries::new();
+                for (key, wanted_val) in &member.dconf {
+                    let entry = if actual_dconf.get(key) == Some(wanted_val) {
+                        Some(wanted_val.clone())
+                    } else {
+                        old.dconf.get(key).cloned()
+                    };
+                    if let Some(entry) = entry {
+                        dconf.insert(key.clone(), entry);
+                    }
                 }
-            }
+                dconf
+            };
             let mut record = UserRecord {
                 groups: config.groups.iter().cloned().collect(),
                 shell: config.shell.clone(),
@@ -295,14 +337,14 @@ fn wanted(fleet: &Fleet, rel: &Path) -> Result<Option<String>> {
 fn hash(path: &Path) -> Result<Option<String>> {
     let meta = file::if_found(fs::symlink_metadata(path))
         .with_context(|| format!("reading {}", path.display()))?;
-    let bytes = match meta {
+    match meta {
         Some(meta) if meta.is_symlink() => {
-            fs::read_link(path)?.into_os_string().into_encoded_bytes()
+            let bytes = fs::read_link(path)?.into_os_string().into_encoded_bytes();
+            Ok(Some(hash::md5(&bytes)))
         }
-        Some(_) => fs::read(path)?,
-        None => return Ok(None),
-    };
-    Ok(Some(hash::md5(&bytes)))
+        Some(_) => hash::md5_file(path).with_context(|| format!("reading {}", path.display())),
+        None => Ok(None),
+    }
 }
 
 fn shipped<'a>(db: &'a Db, path: &Path) -> Option<&'a String> {

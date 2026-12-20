@@ -70,7 +70,10 @@ pub fn change(prompt: &mut Prompt) -> Result<()> {
     };
     let old = secrets::identity(&prompt.hidden("The fleet's recovery key now:")?)?;
     let old_public = secrets::public(&old);
-    if old_public != Fleet::load_at(&stage.dir)?.named_recovery()?.key {
+    let current_recovery = Manifest::read(&stage.dir)?
+        .recovery()
+        .with_context(|| format!("the fleet's {MANIFEST} names no recovery key"))?;
+    if old_public != current_recovery.key {
         return Err(wrong_key());
     }
     println!("The new recovery key:");

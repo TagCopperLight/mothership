@@ -12,11 +12,16 @@ use crate::{
     trust::update::{self, Outcome},
     usage,
     util::file,
+    util::parallel::join,
     util::prompt::Prompt,
     util::style::Style,
 };
 use anyhow::Result;
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+    thread,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ServiceManager {
@@ -70,15 +75,19 @@ fn follow(
         Outcome::Updated(version) => applied.updated(version),
         Outcome::Current => {}
     }
-    while round(
-        &mut || ask("Apply"),
-        service_manager,
-        mode,
-        &mut applied,
-        &mut prepared,
-    )? {}
+    let fleet = loop {
+        let (fleet, again) = round(
+            &mut || ask("Apply"),
+            service_manager,
+            mode,
+            &mut applied,
+            &mut prepared,
+        )?;
+        if !again {
+            break fleet;
+        }
+    };
     applied.write();
-    let fleet = Fleet::load()?;
     usage::keep_completion()?;
     trust::create_keys(&fleet)?;
     Ok(Some(fleet))
@@ -102,9 +111,12 @@ fn round(
     mode: Mode,
     applied: &mut Applied,
     prepared: &mut BTreeSet<String>,
-) -> Result<bool> {
-    let fleet = Fleet::load()?;
-    let db = Db::load()?;
+) -> Result<(Fleet, bool)> {
+    let (fleet, db) = thread::scope(|s| {
+        let fleet = s.spawn(Fleet::load);
+        let db = s.spawn(Db::load);
+        Ok::<_, anyhow::Error>((join(fleet)?, join(db)?))
+    })?;
     let record = Record::load()?;
     let mut items = scan::checks(&fleet, &db, &record, Checks::Apply)?;
     scan::sort(&fleet, &mut items);
@@ -220,14 +232,45 @@ fn round(
         prepared.extend(newly_prepared);
         applied.add(&fleet, &reverts);
     } else {
-        return Ok(false);
+        return Ok((fleet, false));
     }
-    Record::after(&fleet, &record, Path::new(file::ETC), &skipped)?.save()?;
+    let mutated_binaries = reverts
+        .iter()
+        .any(|(_, r)| matches!(r, Revert::Machine(Machine::Binary(_))));
+    let mutated_dconf: HashSet<usize> = reverts
+        .iter()
+        .filter_map(|(m, r)| match (m, r) {
+            (Some(i), Revert::User(User::WriteDconf { .. } | User::ResetDconf { .. })) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    let scanned_binary_issues: HashSet<String> = items
+        .iter()
+        .filter(|i| i.kind == crate::sync::kind::Kind::Binary)
+        .map(|i| i.subject.clone())
+        .collect();
+    let scanned_dconf_issues: HashSet<usize> = items
+        .iter()
+        .filter(|i| i.kind == crate::sync::kind::Kind::Dconf)
+        .filter_map(|i| i.member)
+        .collect();
+    Record::after_with(
+        &fleet,
+        &record,
+        Path::new(file::ETC),
+        &skipped,
+        mutated_binaries,
+        &scanned_binary_issues,
+        &mutated_dconf,
+        &scanned_dconf_issues,
+    )?
+    .save()?;
     release::apply::forget_outdated(&fleet)?;
-    Ok(todo.iter().any(|item| {
+    let again = todo.iter().any(|item| {
         matches!(
             item.revert,
             Some(Revert::Machine(Machine::CreateUser { .. }) | Revert::User(User::InitChezmoi))
         )
-    }))
+    });
+    Ok((fleet, again))
 }

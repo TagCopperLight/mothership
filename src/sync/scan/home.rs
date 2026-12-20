@@ -39,16 +39,6 @@ pub fn scan(member: &Member, managed: &[PathBuf]) -> Result<Vec<Item>> {
         known.insert(home.join(".cargo"));
     }
     let uv = home.join(".local/share/uv");
-    let uv_links = user.with_rights(|| {
-        uv.exists()
-            .then(|| links_into(&home.join(".local/bin"), &uv.join("tools")))
-            .transpose()
-    })?;
-    if let Some(links) = uv_links {
-        known.extend(links);
-        known.insert(uv);
-    }
-
     let skip = |path: &Path| {
         let visible = path.parent() == Some(home.as_path())
             && !path
@@ -61,6 +51,10 @@ pub fn scan(member: &Member, managed: &[PathBuf]) -> Result<Vec<Item>> {
     let bin = home.join(".local/bin");
     let opened = HashSet::from([apps.clone(), bin.clone()]);
     let (walk, downloaded) = user.with_rights(|| {
+        if uv.exists() {
+            known.extend(links_into(&bin, &uv.join("tools"))?);
+            known.insert(uv);
+        }
         let walk = walk::unknown(home, &known, &opened, &skip, &ignored)?;
         let mut downloaded = HashSet::new();
         for path in &walk.unknown {
@@ -114,7 +108,7 @@ pub fn offer_sharing(fleet: &Fleet, items: &mut [Item]) -> Result<()> {
     for (subject, homes) in by_subject.into_iter().filter(|(_, homes)| homes.len() > 1) {
         for (i, member, path) in homes {
             let user = fleet.members[member].user();
-            let content = Snapshot::take(user, &[path])?.content(user, path)?;
+            let content = Snapshot::hash_content(user, path)?;
             found.push((i, subject.to_owned(), content));
         }
     }

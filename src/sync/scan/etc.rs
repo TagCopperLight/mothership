@@ -40,6 +40,17 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         .map(|rel| Path::new(file::ETC).join(rel))
         .collect();
 
+    let templates: Vec<&PathBuf> = declared
+        .iter()
+        .filter(|rel| {
+            fleet.template_etc.contains(*rel)
+                && (!fleet.secret_etc.contains(*rel) || fleet.etc_open())
+        })
+        .collect();
+    if templates.len() > 1 {
+        crate::util::parallel::map(&templates, |rel| fleet.etc_contents(rel).map(drop))?;
+    }
+
     let mut items = Vec::new();
     for rel in declared {
         let path = Path::new(file::ETC).join(rel);
@@ -318,12 +329,12 @@ fn compare(fleet: &Fleet, rel: &Path, path: &Path) -> Result<Compare> {
 fn edited(package: &Package, backup: &Backup, rel: &Path) -> Result<Option<Item>> {
     let path = &backup.path;
     let item = |change, detail| Item::new(Kind::Etc, change, path.display().to_string(), detail);
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    let Some(actual) =
+        hash::md5_file(path).with_context(|| format!("reading {}", path.display()))?
+    else {
+        return Ok(None);
     };
-    if hash::md5(&bytes) == backup.md5 {
+    if actual == backup.md5 {
         return Ok(None);
     }
     let item = item(Change::Edited, "edited").with(Add::CopyEtc {

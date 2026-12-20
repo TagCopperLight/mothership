@@ -7,18 +7,23 @@ use crate::{
 use anyhow::Result;
 
 pub fn untrusted(fleet: &Fleet) -> Result<Vec<Item>> {
+    let keys = trust::machine_keys(fleet)?;
     let mut needed = false;
-    for key in trust::machine_keys(fleet)? {
-        needed |= !key.trusted
+    for key in &keys {
+        if !key.trusted
             && match key.sort {
                 Sort::Age => trust::guards_secrets(fleet, &key.target)?,
                 Sort::Ssh | Sort::Signing => true,
-            };
+            }
+        {
+            needed = true;
+            break;
+        }
     }
     if !needed {
         return Ok(Vec::new());
     }
-    let Some(command) = trust::trust_command(fleet)? else {
+    let Some(command) = trust::trust_command_from(fleet, &keys) else {
         return Ok(Vec::new());
     };
     let mut item = Item::new(Kind::Key, Change::Added, &fleet.name, "not trusted").noting(format!(
