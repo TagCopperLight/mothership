@@ -39,7 +39,22 @@ pub fn last(path: &str) -> &str {
 pub fn topic(key: &str) -> String {
     match key.split_once(' ') {
         Some(("release", release)) => format!("majors/{}", last(release)),
-        Some((service, image)) => format!("majors/{}-{image}", last(service)),
+        Some((service, image)) => {
+            let service = last(service);
+            if image == service
+                || service
+                    .strip_suffix(image)
+                    .is_some_and(|rest| rest.ends_with('-'))
+            {
+                format!("majors/{service}")
+            } else {
+                let image = image
+                    .strip_prefix(service)
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .unwrap_or(image);
+                format!("majors/{service}-{image}")
+            }
+        }
         None => format!("majors/{key}"),
     }
 }
