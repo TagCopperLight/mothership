@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const FRAMES: [&str; 8] = ["⠹", "⢸", "⣰", "⣤", "⣆", "⡇", "⠏", "⠛"];
 const FRAME: Duration = Duration::from_millis(100);
 const NAME: usize = 14;
 const TEXT: usize = NAME + 6;
