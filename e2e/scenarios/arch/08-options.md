@@ -10,15 +10,18 @@ $ cd /var/lib/mothership/fleet &&
 > sed -i '1a options = ["extra"]' machines/machine.toml &&
 > echo y | sudo mothership commit "Turn on extra" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 3
-  Packages
-    + beta              install
-  Files
-    + /etc/option.conf  create
-    + chezmoi           write its config  its config isn't the one mothership writes
+Coming from the fleet
+  packages   + beta
+  files      + /etc/option.conf
+             + chezmoi  its config isn't the one mothership writes
 
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      installed beta
+  ✓ files         changed /etc/option.conf
+  ✓ files         changed the chezmoi config
+
+✓ Applied 3 changes
 $ cat /etc/option.conf
 option = yes
 ```
@@ -30,15 +33,18 @@ $ cd /var/lib/mothership/fleet &&
 > sed -i '/^options/d' machines/machine.toml &&
 > echo y | sudo mothership commit "Turn off extra" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 3
-  Packages
-    - beta              uninstall  An app the fleet never lists
-  Files
-    - /etc/option.conf  delete
-    + chezmoi           write its config  its config isn't the one mothership writes
+Coming from the fleet
+  packages   - beta     An app the fleet never lists
+  files      - /etc/option.conf
+             + chezmoi  its config isn't the one mothership writes
 
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      uninstalled beta
+  ✓ files         deleted /etc/option.conf
+  ✓ files         changed the chezmoi config
+
+✓ Applied 3 changes
 $ pacman -Qq beta
 error: package 'beta' was not found
 [exit 1]
@@ -66,5 +72,5 @@ Commit refuses an option the type doesn't offer, as the machine couldn't load th
 $ cd /var/lib/mothership/fleet &&
 > sed -i 's/"extra"/"nope"/' machines/machine.toml &&
 > echo y | sudo mothership commit "Turn on nope" 2>&1 | tail -1
-Error: machines couldn't load the fleet after this change, so nothing changed: loading machine: workstation has no option nope
+✗ machines couldn't load the fleet after this change, so nothing changed: loading machine: workstation has no option nope
 ```

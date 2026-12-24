@@ -138,7 +138,7 @@ fn check(scope: Unit, declared: &[String], ships: &Ships) -> Result<Vec<Item>> {
             },
             (Some(_), None) => Preview::None,
         };
-        let item = Item::new(kind, Change::Added, unit, "enabled")
+        let item = Item::plain(kind, Change::Added, unit)
             .reverting(unit_revert(kind, revert::Unit::Disable(unit.clone())))
             .showing(preview);
         items.push(match file {
@@ -154,7 +154,7 @@ fn check(scope: Unit, declared: &[String], ships: &Ships) -> Result<Vec<Item>> {
             .iter()
             .filter(|unit| !running.contains(*unit))
             .map(|unit| {
-                Item::new(kind, Change::Removed, unit, "disabled")
+                Item::plain(kind, Change::Removed, unit)
                     .with(Add::Undeclare {
                         key,
                         name: unit.clone(),

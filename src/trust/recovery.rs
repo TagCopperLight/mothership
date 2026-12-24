@@ -1,14 +1,14 @@
 use crate::{
     fleet::{
         Fleet, MANIFEST, Manifest, checkout,
-        stage::{self, Advance, Outcome},
+        stage::{self, About, Advance, Message, Outcome},
         sync::{self, Remote},
     },
     secrets::{self, Keys},
     trust,
     trust::sign,
     util::file,
-    util::prompt::Prompt,
+    util::prompt::{Pick, Prompt},
 };
 use age::{secrecy::ExposeSecret, x25519};
 use anyhow::{Context, Result, anyhow, bail};
@@ -34,19 +34,23 @@ pub fn claim(dir: &Path, key: &x25519::Identity) -> Result<()> {
 }
 
 pub fn new_key(prompt: &mut Prompt) -> Result<x25519::Identity> {
-    let answers = [('n', From::New), ('t', From::Typed)];
-    match prompt.ask("n make a new one · t type the one you have ›", &answers)? {
+    let picks = [
+        Pick::new('n', "new", "make a new one", From::New),
+        Pick::new('t', "type", "type the one you have", From::Typed),
+    ];
+    match prompt.pick(&picks)? {
         None => bail!("the fleet's recovery key stays as it was"),
         Some(From::New) => {
             let key = x25519::Identity::generate();
-            println!(
-                "The recovery key opens every secret, signs any change, and nothing else keeps \
-                 it. Write it on paper and in your password manager:"
-            );
+            println!();
+            println!("Write this key on paper and in your password manager: it opens every");
+            println!("secret and signs any change, and nothing else keeps it.");
+            println!();
             println!("  {}", key.to_string().expose_secret());
+            println!();
             Ok(key)
         }
-        Some(From::Typed) => secrets::identity(&prompt.hidden("Recovery key:")?),
+        Some(From::Typed) => secrets::identity(&prompt.hidden("Recovery key")?),
     }
 }
 
@@ -68,7 +72,7 @@ pub fn change(prompt: &mut Prompt) -> Result<()> {
     let Some(stage) = stage::stage(prompt)? else {
         return Ok(());
     };
-    let old = secrets::identity(&prompt.hidden("The fleet's recovery key now:")?)?;
+    let old = secrets::identity(&prompt.hidden("The fleet's recovery key now")?)?;
     let old_public = secrets::public(&old);
     let current_recovery = Manifest::read(&stage.dir)?
         .recovery()
@@ -76,7 +80,8 @@ pub fn change(prompt: &mut Prompt) -> Result<()> {
     if old_public != current_recovery.key {
         return Err(wrong_key());
     }
-    println!("The new recovery key:");
+    println!();
+    println!("The new recovery key");
     let new = new_key(prompt)?;
     if secrets::public(&new) == old_public {
         bail!("that's the recovery key the fleet has already");
@@ -87,9 +92,14 @@ pub fn change(prompt: &mut Prompt) -> Result<()> {
     keys.push(old.clone());
     trust::reseal_everything(&fleet, &keys, prompt)?;
     let key = sign::recovery_key(&old);
-    let message = "Change the recovery key";
     let who = checkout::author(&admin)?;
-    if let Outcome::Pushed(_) = stage.commit(&admin, &who, message, &key, prompt, Advance::Merge)? {
+    let message = Message {
+        text: "Change the recovery key",
+        about: About::default(),
+    };
+    let outcome = stage.commit(&admin, &who, message, &key, prompt, Advance::Merge)?;
+    outcome.say();
+    if let Outcome::Pushed(_) | Outcome::Kept(_) = outcome {
         println!("The old recovery key opens what git history keeps, so change those secrets too.");
     }
     Ok(())

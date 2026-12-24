@@ -1,43 +1,78 @@
-use crate::util::file;
+use crate::util::{
+    file,
+    style::{self, Paint, Style},
+};
 use anyhow::Result;
 use std::path::Path;
 
-const COMMANDS: [(&str, &str, &str); 11] = [
-    ("scan", " [--json]", "show what differs from the fleet"),
-    (
-        "review",
-        " [--answers <file>]",
-        "go through this machine's changes",
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Machine,
+    Fleet,
+}
+
+impl Group {
+    const ALL: [Group; 2] = [Group::Machine, Group::Fleet];
+
+    fn title(self) -> &'static str {
+        match self {
+            Group::Machine => "This machine",
+            Group::Fleet => "The fleet",
+        }
+    }
+}
+
+struct Command {
+    group: Option<Group>,
+    name: &'static str,
+    args: &'static str,
+    about: &'static str,
+}
+
+const fn command(
+    group: Option<Group>,
+    name: &'static str,
+    args: &'static str,
+    about: &'static str,
+) -> Command {
+    Command {
+        group,
+        name,
+        args,
+        about,
+    }
+}
+
+const MACHINE: Option<Group> = Some(Group::Machine);
+const FLEET: Option<Group> = Some(Group::Fleet);
+
+const COMMANDS: [Command; 11] = [
+    command(MACHINE, "scan", "", "show what differs from the fleet"),
+    command(MACHINE, "review", "", "settle what changed on this machine"),
+    command(MACHINE, "apply", "", "bring in the fleet's changes"),
+    command(
+        MACHINE,
+        "install",
+        "[options]",
+        "set it up from the fleet, see install --help",
     ),
-    ("apply", "", "bring in the fleet's changes"),
-    (
-        "commit",
-        " <message>",
-        "sign and push your edits in the fleet's folder",
-    ),
-    ("recovery", "", "replace the fleet's recovery key"),
-    (
-        "trust",
-        " <host> <type> <key>...",
-        "let a machine in, with its --option and keys",
-    ),
-    ("retire", " <host>", "remove a machine's keys"),
-    (
+    command(FLEET, "commit", "<message>", "sign and push your edits"),
+    command(
+        FLEET,
         "secret",
-        " <service>... <name>",
+        "<service>... <name>",
         "encrypt a secret for one or more services",
     ),
-    (
+    command(
+        FLEET,
         "credential",
-        " <host>",
+        "<host>",
         "encrypt the token for a host's private sources",
     ),
-    (
-        "install",
-        " [options]",
-        "set up this machine from the fleet",
-    ),
-    ("version", "", "print mothership's version"),
+    command(FLEET, "trust", "<host> <type> <key>...", "let a machine in"),
+    command(FLEET, "retire", "<host>", "remove a machine's keys"),
+    command(FLEET, "recovery", "", "replace the recovery key"),
+    command(None, "version", "", "print mothership's version"),
 ];
 
 pub const INSTALL_FLAGS: [(&str, &str); 10] = [
@@ -55,46 +90,68 @@ pub const INSTALL_FLAGS: [(&str, &str); 10] = [
 
 const FISH: &str = "/usr/share/fish/vendor_completions.d/mothership.fish";
 
-pub fn text() -> String {
-    let width = COMMANDS
-        .iter()
-        .map(|(name, args, _)| name.len() + args.len())
-        .max()
-        .unwrap_or(0);
-    let mut text = String::from("usage: sudo mothership <command>\n");
-    for (name, args, about) in COMMANDS {
-        text.push_str(&format!("  {:width$}  {about}\n", format!("{name}{args}")));
+pub fn text(style: Style) -> String {
+    let width = COMMANDS.iter().map(|c| c.name.len() + 1 + c.args.len());
+    let width = width.max().unwrap_or(0);
+    let mut lines = vec![heading("sudo mothership", "<command>", style)];
+    for group in Group::ALL {
+        lines.push(String::new());
+        lines.push(style.paint(group.title(), &[Paint::Bold, Paint::Cyan]));
+        for command in COMMANDS.iter().filter(|c| c.group == Some(group)) {
+            let shown = heading(command.name, command.args, style);
+            lines.push(format!(
+                "  {}  {}",
+                style::pad(&shown, width),
+                command.about
+            ));
+        }
     }
-    text.push_str("`mothership install --help` lists install's options.");
-    text
+    lines.join("\n")
+}
+
+fn heading(name: &str, args: &str, style: Style) -> String {
+    let args = style.paint(args, &[Paint::Dim]);
+    format!("{} {args}", style.paint(name, &[Paint::Bold]))
 }
 
 pub fn of(name: &str) -> String {
-    let (_, args, _) = COMMANDS
-        .iter()
-        .find(|(command, ..)| *command == name)
-        .expect("only a known command has the wrong arguments");
-    format!("sudo mothership {name}{args}")
+    let args = match name {
+        "scan" => "[--json]",
+        "review" => "[--answers <file>]",
+        _ => {
+            COMMANDS
+                .iter()
+                .find(|command| command.name == name)
+                .expect("only a known command has the wrong arguments")
+                .args
+        }
+    };
+    format!("sudo mothership {name} {args}")
+        .trim_end()
+        .to_owned()
 }
 
-pub fn install() -> String {
-    let mut text = String::from("usage: sudo mothership install [options]\n");
-    text.push_str("Each option answers one of install's questions:\n");
+pub fn install(style: Style) -> String {
+    let mut lines = vec![
+        heading("sudo mothership install", "[options]", style),
+        String::new(),
+        "Each option answers one of install's questions:".to_owned(),
+    ];
     for (flag, value) in INSTALL_FLAGS {
-        match value.is_empty() {
-            true => text.push_str(&format!("  --{flag}\n")),
-            false => text.push_str(&format!("  --{flag} {value}\n")),
-        }
+        let line = format!("  {}", heading(&format!("--{flag}"), value, style));
+        lines.push(line.trim_end().to_owned());
     }
-    text.push_str(
-        "--option repeats, and --timezone, --disk and --layout work only from the Arch ISO.",
+    lines.push(String::new());
+    lines.push(
+        "--option repeats, and --timezone, --disk and --layout work only from the Arch ISO."
+            .to_owned(),
     );
-    text
+    lines.join("\n")
 }
 
 pub fn fish() -> String {
     let mut lines = vec!["complete -c mothership -f".to_owned()];
-    for (name, _, about) in COMMANDS {
+    for Command { name, about, .. } in COMMANDS {
         lines.push(format!(
             "complete -c mothership -n __fish_use_subcommand -a {name} -d {}",
             quoted(about)

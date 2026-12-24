@@ -4,7 +4,7 @@ use crate::{
         machines::{self, MACHINES, Machines},
     },
     release, secrets, services,
-    util::file,
+    util::{file, style},
 };
 use age::{secrecy::ExposeSecret, x25519};
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,6 +14,7 @@ use ssh_key::{
 };
 use std::{
     collections::HashSet,
+    fmt,
     path::{Path, PathBuf},
 };
 
@@ -77,6 +78,19 @@ pub enum Reach {
 }
 
 pub const VERSIONS: &str = "versions";
+
+impl fmt::Display for Reach {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Reach::Everything => f.write_str("everything"),
+            Reach::Versions => f.write_str(VERSIONS),
+            Reach::Folders(folders) => {
+                let folders: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
+                f.write_str(&style::list(&folders))
+            }
+        }
+    }
+}
 
 impl Reach {
     pub fn parse(words: &[&str]) -> Result<Reach> {

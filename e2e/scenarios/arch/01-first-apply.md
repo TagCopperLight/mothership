@@ -8,13 +8,13 @@ mothership reads every user's home, so it needs root.
 
 ```console
 $ mothership scan
-Error: mothership reads every user's home: run it with sudo
+✗ mothership reads every user's home: run it with sudo
 [exit 1]
 $ mothership --help | head -2
-usage: sudo mothership <command>
-  scan [--json]                 show what differs from the fleet
+sudo mothership <command>
+
 $ mothership scna
-Error: mothership has no command scna: `mothership --help` lists them
+✗ mothership has no command scna: `mothership --help` lists them
 [exit 1]
 ```
 
@@ -23,29 +23,24 @@ all comes from the fleet, and apply brings it.
 
 ```console
 $ sudo mothership scan
-Coming from the fleet · 3
-  Packages
-    + alpha            install
-    + gamma            install
-  Files
-    + /etc/fleet.conf  create
+Coming from the fleet
+  packages   + alpha
+             + gamma
+  files      + /etc/fleet.conf
 
-3 to apply      sudo mothership apply
-\d+ ignored (re)
+→ sudo mothership apply   3 to bring in
 ```
 
 Apply shows its plan and asks first.
 
 ```console
 $ echo n | sudo mothership apply
-Coming from the fleet · 3
-  Packages
-    + alpha            install
-    + gamma            install
-  Files
-    + /etc/fleet.conf  create
+Coming from the fleet
+  packages   + alpha
+             + gamma
+  files      + /etc/fleet.conf
 
-Apply [y/N]? n
+Apply? [y/N] n
 $ pacman -Qq alpha
 error: package 'alpha' was not found
 [exit 1]
@@ -55,15 +50,17 @@ Once I say yes, it installs the packages and writes the file.
 
 ```console
 $ echo y | sudo mothership apply
-Coming from the fleet · 3
-  Packages
-    + alpha            install
-    + gamma            install
-  Files
-    + /etc/fleet.conf  create
+Coming from the fleet
+  packages   + alpha
+             + gamma
+  files      + /etc/fleet.conf
 
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      installed alpha and gamma
+  ✓ files         changed /etc/fleet.conf
+
+✓ Applied 3 changes
 $ pacman -Qq alpha gamma
 alpha
 gamma
@@ -80,7 +77,6 @@ The machine now matches its fleet, so a second apply has nothing to do.
 ```console
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 $ echo y | sudo mothership apply
-Nothing to apply.
+✓ Nothing to apply
 ```

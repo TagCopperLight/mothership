@@ -20,23 +20,27 @@ into it and keeps the `{{ .user }}` part.
 ```console
 $ sed -i 's/blue/red/' ~/.toolrc && echo 'size = 2' >> ~/.toolrc
 $ printf 'a\ny\n' | sudo mothership review
-[1/1] Files
-    ~ ~/.toolrc  edited
-      @@ -1,2 +1,3 @@
-       user = me
-      -color = blue
-      +color = red
-      +size = 2
-  a  add         copy this machine's version into chezmoi
-  s  secret      copy this machine's version into chezmoi, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
-1 added
-Review on machine: 1 added:
-  M types/workstation/users/me/home/dot_toolrc.tmpl
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 1
+
+  files      ~ ~/.toolrc
+
+             1 │  user = me
+               │ -color = blue
+             2 │ +color = red
+             3 │ +size = 2
+
+  a add      copy this machine's version into chezmoi
+  s secret   copy this machine's version into chezmoi, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ types/workstation/users/me/home/dot_toolrc.tmpl
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cat /var/lib/mothership/fleet/types/workstation/users/me/home/dot_toolrc.tmpl
 user = {{ .user }}
 color = red
@@ -52,21 +56,25 @@ how the template should change, and I edit it by hand.
 ```console
 $ sed -i 's/user = me/user = you/' ~/.toolrc
 $ printf 'a\np\n' | sudo mothership review
-[1/1] Files
-    ~ ~/.toolrc  edited
-      @@ -1,3 +1,3 @@
-      -user = me
-      +user = you
-       color = red
-       size = 2
-  a  add         copy this machine's version into chezmoi
-  s  secret      copy this machine's version into chezmoi, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
-  failed: types/workstation/users/me/home/dot_toolrc.tmpl is a template, and this change touches its {{ }} parts: edit it by hand
-  › p
-1 passed
+1 of 1
+
+  files      ~ ~/.toolrc
+
+               │ -user = me
+             1 │ +user = you
+             2 │  color = red
+             3 │  size = 2
+
+  a add      copy this machine's version into chezmoi
+  s secret   copy this machine's version into chezmoi, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
+✗ types/workstation/users/me/home/dot_toolrc.tmpl is a template, and this change touches its {{ }} parts: edit it by hand
+› p
+
+Nothing changed
+→ sudo mothership review   1 to settle
 $ cat /var/lib/mothership/fleet/types/workstation/users/me/home/dot_toolrc.tmpl
 user = {{ .user }}
 color = red

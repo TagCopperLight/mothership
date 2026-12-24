@@ -201,7 +201,7 @@ def own_prompt(vm: pexpect.spawn) -> None:
 
 
 def wait(vm: pexpect.spawn, text: str, timeout: int = 600) -> None:
-    if vm.expect([text, r"\nError: [^\r\n]+\r*\n"], timeout=timeout) == 1:
+    if vm.expect([text, r"✗(?!\S* Committed)[^\r\n]+\r*\n"], timeout=timeout) == 1:
         sys.exit(f"install failed: {vm.after.strip()}")
 
 
@@ -222,9 +222,9 @@ def install(args: list[str], port: int, log) -> None:
         shell(vm, f"curl -fsS {site}/fleet.tar | tar -xf - -C /root")
         vm.sendline("/root/mothership install --fleet /root/fleet.git --type vm --option encrypted"
                     " --hostname vmtest --admin tester --timezone Europe/Paris --disk /dev/vda --layout wipe")
-        wait(vm, "Type vda to go on:")
+        wait(vm, "Type vda to go on")
         vm.sendline("vda")
-        for question in ["Disk passphrase:", "Again:"]:
+        for question in ["Disk passphrase ›", "Again ›"]:
             wait(vm, question)
             vm.sendline(PASSPHRASE)
         wait(vm, "tester's password:", timeout=INSTALL_TIMEOUT)
@@ -232,19 +232,19 @@ def install(args: list[str], port: int, log) -> None:
             wait(vm, question)
             vm.sendline(PASSWORD)
         wait(vm, "No machine signs for the fleet yet")
-        wait(vm, "Recovery key:")
+        wait(vm, "Recovery key ›")
         secret = next(line for line in (HERE.parent / "recovery.txt").read_text().splitlines()
                       if line.startswith("AGE-SECRET-KEY-"))
         vm.sendline(secret)
-        wait(vm, "vmtest may change:")
+        wait(vm, "What may vmtest sign")
         vm.sendline("*")
         for question, answer in [("Your name", "Tester"), ("Your email", "tester@example.com")]:
             wait(vm, question)
             vm.sendline(answer)
         wait(vm, "Commit and push")
         vm.send("y")
-        wait(vm, "Secure Boot holds this machine's keys now.", timeout=INSTALL_TIMEOUT)
-        wait(vm, "The system is installed.", timeout=300)
+        wait(vm, "Secure Boot holds this machine's keys", timeout=INSTALL_TIMEOUT)
+        wait(vm, "The system is installed", timeout=300)
         vm.expect("VM# ")
         shell(vm, f"echo -n {PASSPHRASE} | cryptsetup open --key-file - /dev/vda2 check"
                   f" && mount /dev/mapper/check /mnt && test ! -e /mnt{NO_PASSWORD}"
@@ -259,10 +259,10 @@ def first_start(args: list[str], log) -> None:
     with spawn(args, log) as vm:
         vm.expect("[Pp]assphrase for", timeout=300)
         vm.sendline(PASSPHRASE)
-        wait(vm, "Type the passphrase once more:", timeout=1200)
+        wait(vm, "Type the passphrase once more", timeout=1200)
         wait(vm, "[Pp]assphrase", timeout=120)
         vm.sendline(PASSPHRASE)
-        if vm.expect(["Nothing differs from the vm type", r"to review"], timeout=600) == 1:
+        if vm.expect(["Nothing differs from the vm type", r"to settle|to bring in"], timeout=600) == 1:
             sys.exit("the first start's scan found differences: see run.log")
         vm.expect("vmtest login:", timeout=300)
         login(vm)

@@ -10,13 +10,15 @@ $ cd /var/lib/mothership/fleet &&
 > printf 'b = 1\n' > types/workstation/etc/kept.conf &&
 > echo y | sudo mothership commit "Configure gamma, add two files" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 3
-  Files
-    ~ /etc/gamma.conf  update
-    + /etc/extra.conf  create
-    + /etc/kept.conf   create
+Coming from the fleet
+  files      ~ /etc/gamma.conf
+             + /etc/extra.conf
+             + /etc/kept.conf
 
-Apply [y/N]? y
+Apply? [y/N] y
+  ✓ files         changed 3 files in /etc
+
+✓ Applied 3 changes
 $ cat /etc/gamma.conf
 volume = 11
 ```
@@ -36,16 +38,18 @@ the extra file. It keeps the file I edited, for review.
 
 ```console
 $ echo y | sudo mothership apply
-Coming from the fleet · 3
-  Packages
-    - alpha            uninstall                      A library other packages need
-  Files
-    - /etc/extra.conf  delete
-    ~ /etc/gamma.conf  restore the package's version  owned by gamma
+Coming from the fleet
+  packages   - alpha            A library other packages need
+  files      - /etc/extra.conf
+             ~ /etc/gamma.conf  restore the package's version  owned by gamma
 
-1 changed on this machine, for sudo mothership review
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      uninstalled alpha
+  ✓ files         deleted /etc/extra.conf and restored /etc/gamma.conf
+
+✓ Applied 3 changes
+→ sudo mothership review   1 to settle
 $ pacman -Qq alpha
 error: package 'alpha' was not found
 [exit 1]

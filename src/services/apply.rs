@@ -6,7 +6,11 @@ use super::{
     docker_config, registry, start,
     state::State,
 };
-use crate::{fleet::Fleet, probe, util::file, util::http::Curl, util::style};
+use crate::{
+    fleet::Fleet,
+    probe,
+    util::{file, http::Curl, progress, style},
+};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
@@ -58,20 +62,24 @@ impl Action {
     }
 }
 
-pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
+pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<Vec<String>> {
     for action in actions {
         match action {
-            Action::Setup => {
-                style::step("Setting up the services account");
-                account::setup(&fleet.services)?
+            Action::Probe => {
+                let task = progress::start("probe", "installing it");
+                probe::unit::install(fleet)?;
+                task.done("installed");
             }
-            Action::Probe => probe::unit::install(fleet)?,
-            Action::Unprobe => probe::unit::remove()?,
+            Action::Unprobe => {
+                let task = progress::start("probe", "removing it");
+                probe::unit::remove()?;
+                task.done("removed");
+            }
             _ => {}
         }
     }
     if actions.iter().any(|a| matches!(a, Action::Teardown)) {
-        return teardown(fleet);
+        return teardown(fleet).map(|()| Vec::new());
     }
     let set_up = actions.iter().any(|a| matches!(a, Action::Setup));
     if !set_up
@@ -79,7 +87,13 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
             .iter()
             .all(|a| matches!(a, Action::Probe | Action::Unprobe))
     {
-        return Ok(());
+        return Ok(Vec::new());
+    }
+    let starts = actions.iter().any(|a| matches!(a, Action::Start(_)));
+    let account = (set_up || starts).then(|| progress::start(account::USER, "starting them"));
+    if set_up {
+        progress::now("setting up their account");
+        account::setup(&fleet.services)?;
     }
     let logins = docker_config(fleet)?;
     let client = registry::Client::new(Box::new(Curl), logins.as_deref())?;
@@ -118,7 +132,20 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
         {
             deploy::started(name);
         }
+        if let Some(task) = account {
+            let said = match (set_up, started.names.len()) {
+                (true, 0) => "set up".to_owned(),
+                (true, count) => format!("set up, {} started", style::count(count, "service")),
+                (false, _) => format!("started {}", style::list(&started.names)),
+            };
+            match started.failed.is_empty() {
+                true => task.done(said),
+                false => task.failed(said, &started.failed.join("\n")),
+            }
+        }
         failed.extend(started.failed);
+    } else if let Some(task) = account {
+        task.done("set up");
     }
     let mut deploys: Vec<&str> = Vec::new();
     let mut overwrite: Vec<(&str, PathBuf)> = Vec::new();
@@ -130,17 +157,26 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
             | Action::Unprobe
             | Action::Login
             | Action::Start(_) => {}
-            Action::RemoveContainer(id) => docker.remove_container(id)?,
-            Action::RemoveLink(network) => docker.remove_link(network)?,
+            Action::RemoveContainer(id) => {
+                let task = progress::start("containers", format!("removing {id}"));
+                docker.remove_container(id)?;
+                task.done(format!("removed {id}"));
+            }
+            Action::RemoveLink(network) => {
+                let task = progress::start("containers", format!("removing {network}"));
+                docker.remove_link(network)?;
+                task.done(format!("removed the network {network}"));
+            }
             Action::Remove(name) => {
                 let entry = state
                     .services
                     .get(name)
                     .with_context(|| format!("this machine runs no service {name}"))?;
+                let task = progress::start(name, "removing it");
                 deploy::remove(&docker, &places, name, entry)?;
                 state.services.remove(name);
                 state.save()?;
-                deploy::removed(&places, name);
+                deploy::removed(&places, name, task);
             }
             Action::Overwrite { service, file } => {
                 overwrite.push((service, file.clone()));
@@ -152,6 +188,7 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
     deploys.sort();
     deploys.dedup();
     let replaced = !deploys.is_empty() || actions.iter().any(|a| matches!(a, Action::Remove(_)));
+    let mut unhealthy = Vec::new();
     for name in deploys {
         let service = super::find(&fleet.services, name)?;
         let rendered = service.render(fleet.root_keys())?;
@@ -165,22 +202,27 @@ pub fn run(fleet: &Fleet, actions: &[&Action], mode: Mode) -> Result<()> {
         };
         let outcome = match mode {
             Mode::Full => deploy::record(&docker, &places, &wanted, &mut state, &mut unconfirmed),
-            Mode::Prepare => deploy::record_prepared(&docker, &places, &wanted, &mut unconfirmed),
+            Mode::Prepare => {
+                deploy::record_prepared(&docker, &places, &wanted, &mut unconfirmed).map(|()| false)
+            }
         };
-        if let Err(e) = outcome {
-            failed.push(format!("{name}: {e:#}"));
+        match outcome {
+            Ok(false) => {}
+            Ok(true) => unhealthy.push(name.to_owned()),
+            Err(e) => failed.push(format!("{name}: {e:#}")),
         }
     }
     if mode == Mode::Full && replaced && state.services.values().all(|e| e.update.is_none()) {
-        style::step("Removing images no container uses");
-        if let Err(e) = docker.prune_images() {
-            failed.push(format!("removing unused images: {e:#}"));
+        let task = progress::start("images", "removing those no container uses");
+        match docker.prune_images() {
+            Ok(()) => task.clear(),
+            Err(e) => failed.push(format!("removing unused images: {e:#}")),
         }
     }
     if !failed.is_empty() {
         bail!("couldn't apply {}", failed.join("\n"));
     }
-    Ok(())
+    Ok(unhealthy)
 }
 
 fn teardown(fleet: &Fleet) -> Result<()> {
@@ -189,18 +231,19 @@ fn teardown(fleet: &Fleet) -> Result<()> {
     if let Some(docker) = Docker::find(client)? {
         let places = Places::here()?;
         for (name, entry) in state.services.clone() {
+            let task = progress::start(&name, "removing it");
             deploy::remove(&docker, &places, &name, &entry)?;
             state.services.remove(&name);
             state.save()?;
-            deploy::removed(&places, &name);
+            deploy::removed(&places, &name, task);
         }
     }
+    let task = progress::start(account::USER, "removing their account");
     account::teardown()?;
-    println!(
-        "Removed the {} account: {} runs no service",
-        account::USER,
+    task.done(format!(
+        "removed the account, since {} runs no service",
         fleet.type_name
-    );
+    ));
     Ok(())
 }
 

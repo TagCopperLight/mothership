@@ -11,17 +11,15 @@ $ sudo stat -c '%a %U' /etc/mothership/key.txt ~/.config/mothership/key.txt
 600 me
 $ yes | sudo mothership trust machine workstation root="$(sudo grep -o 'age1.*' /etc/mothership/key.txt)" \
 > me="$(grep -o 'age1.*' ~/.config/mothership/key.txt)"
-machine opens the 0 secrets of server/root now.
-machine opens the 0 secrets of server/me now.
-machine opens the 0 secrets of workstation/root now.
-machine opens the 0 secrets of workstation/me now.
-Trust machine as workstation:
-  M machines/machine.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust machine as workstation (re)
-On machine, type this code: [0-9a-f]{12} (re)
+To the fleet
+  commit     Trust machine as workstation
+  files      ~ machines/machine.toml
+
+Commit and push? [y/N] y
+✓ Pushed
+→ On machine, type the code [0-9a-f]{12} (re)
 $ yes | sudo mothership trust machine workstation dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)"
-Error: machine lists keys for dev, and workstation has no such user
+✗ machine lists keys for dev, and workstation has no such user
 [exit 1]
 ```
 
@@ -34,14 +32,12 @@ $ mkdir -p ~/.config/app &&
 > echo "TOKEN-SECRET" > ~/.config/app/token
 $ echo "psk=WIFI-SECRET" | sudo install -m 600 /dev/stdin /etc/wifi.conf
 $ sudo mothership scan
-Changed on this machine · 3
-  Files
-    + /etc/wifi.conf  new  secret
-    + ~/.config/app   new  1 file
-    + ~/.ssh/id_test  new  secret
+Changed on this machine
+  files      + /etc/wifi.conf  secret
+             + ~/.config/app   1 file
+             + ~/.ssh/id_test  secret
 
-3 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   3 to settle
 ```
 
 I answer **secret** for the token, then change my mind at the last question: its mode stays as
@@ -49,13 +45,13 @@ it was.
 
 ```console
 $ printf 'p\ns\ny\np\nn\n' | sudo mothership review | tail -7
-1 added, 2 passed
-Review on machine: 1 added:
-  A types/workstation/users/me/home/dot_config/app/encrypted_private_token.age
-Then on this machine:
-  ~/.config/app: make it readable by its owner only
-Commit and push [y/N]? n
-Nothing changed.
+  files      + types/workstation/users/me/home/dot_config/app/encrypted_private_token.age
+
+Back on this machine
+  files      ~ ~/.config/app  only its owner may read it
+
+Commit and push? [y/N] n
+Nothing changed
 $ stat -c '%a' ~/.config/app/token
 644
 ```
@@ -65,39 +61,53 @@ The fleet holds no secret in clear.
 
 ```console
 $ printf 's\ns\ny\ns\ny\n' | sudo mothership review
-[1/3] Files
-    + /etc/wifi.conf  new  secret
-      psk=WIFI-SECRET
-  s  secret      copy it into the type's etc/, encrypted
-  a  add         copy it into the type's etc/
-  r  revert      delete
-  i ignore · p pass · q quit
-  › s
-[2/3] Files
-    + ~/.config/app  new  1 file
-      ── token
-      TOKEN-SECRET
-  a  add         add it to chezmoi
-  s  secret      add it to chezmoi, encrypted
-  i ignore · p pass · q quit
-  › s
-  That adds 1 file. Go on [y/N]? y
-[3/3] Files
-    + ~/.ssh/id_test  new  secret
-      SSH-SECRET
-  s  secret      add it to chezmoi, encrypted
-  a  add         add it to chezmoi
-  i ignore · p pass · q quit
-  › s
-3 added
-Review on machine: 3 added:
-  A types/workstation/etc/wifi.conf.age
-  A types/workstation/users/me/home/dot_config/app/encrypted_private_token.age
-  A types/workstation/users/me/home/private_dot_ssh/encrypted_private_id_test.age
-Then on this machine:
-  ~/.config/app: make it readable by its owner only
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 3 added (re)
+1 of 3
+
+  files      + /etc/wifi.conf  secret
+
+             │ psk=WIFI-SECRET
+
+  s secret   copy it into the type's etc/, encrypted
+  a add      copy it into the type's etc/
+  r revert   delete
+  i ignore   p pass     q quit
+› s
+
+2 of 3
+
+  files      + ~/.config/app  1 file
+
+             │ ── token
+             │ TOKEN-SECRET
+
+  a add      add it to chezmoi
+  s secret   add it to chezmoi, encrypted
+  i ignore   p pass     q quit
+› s
+  That adds 1 file. Go on? [y/N] y
+
+3 of 3
+
+  files      + ~/.ssh/id_test  secret
+
+             │ SSH-SECRET
+
+  s secret   add it to chezmoi, encrypted
+  a add      add it to chezmoi
+  i ignore   p pass     q quit
+› s
+
+To the fleet
+  commit     Review on machine: 3 added
+  files      + types/workstation/etc/wifi.conf.age
+             + types/workstation/users/me/home/dot_config/app/encrypted_private_token.age
+             + types/workstation/users/me/home/private_dot_ssh/encrypted_private_id_test.age
+
+Back on this machine
+  files      ~ ~/.config/app  only its owner may read it
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ stat -c '%a' ~/.config/app/token
 600
 $ cd /var/lib/mothership/fleet && find types/workstation/users/me/home/private_dot_ssh types/workstation/users/me/home/dot_config types/workstation/etc/wifi.conf.age | sort
@@ -120,20 +130,25 @@ An editor keeps its settings for its owner only, though they hold no secret. I a
 $ mkdir -p ~/.config/editor && echo "theme = dark" > ~/.config/editor/settings &&
 > chmod 600 ~/.config/editor/settings
 $ printf 'a\ny\ny\n' | sudo mothership review
-[1/1] Files
-    + ~/.config/editor  new  secret  1 file
-      ── settings
-      theme = dark
-  s  secret      add it to chezmoi, encrypted
-  a  add         add it to chezmoi
-  i ignore · p pass · q quit
-  › a
-  That adds 1 file. Go on [y/N]? y
-1 added
-Review on machine: 1 added:
-  A types/workstation/users/me/home/dot_config/editor/private_settings
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 1
+
+  files      + ~/.config/editor  secret  1 file
+
+             │ ── settings
+             │ theme = dark
+
+  s secret   add it to chezmoi, encrypted
+  a add      add it to chezmoi
+  i ignore   p pass     q quit
+› a
+  That adds 1 file. Go on? [y/N] y
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      + types/workstation/users/me/home/dot_config/editor/private_settings
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 ```
 
 The scan doesn't guess again about a file the fleet tracks in clear, until I paste a token into
@@ -141,31 +156,33 @@ it. Review then only offers to encrypt it, and reminds me to change the token.
 
 ```console
 $ echo "theme = light" > ~/.config/editor/settings && sudo mothership scan
-Changed on this machine · 1
-  Files
-    ~ ~/.config/editor/settings  edited
+Changed on this machine
+  files      ~ ~/.config/editor/settings
 
-1 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   1 to settle
 $ echo "token = ghp_$(head -c 36 /dev/zero | tr '\0' x)" >> ~/.config/editor/settings
 $ printf 'a\ny\n' | sudo mothership review
-[1/1] Files
-    ~ ~/.config/editor/settings  edited  secret  holds what looks like a GitHub token
-      @@ -1 +1,2 @@
-      -theme = dark
-      +theme = light
-      +token = ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-  a  add         copy this machine's version into chezmoi, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
+1 of 1
+
+  files      ~ ~/.config/editor/settings  secret  holds what looks like a GitHub token
+
+               │ -theme = dark
+             1 │ +theme = light
+             2 │ +token = ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+  a add      copy this machine's version into chezmoi, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
   git history keeps the version in clear, so change it.
-1 added
-Review on machine: 1 added:
-  A types/workstation/users/me/home/dot_config/editor/encrypted_private_settings.age
-  D types/workstation/users/me/home/dot_config/editor/private_settings
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      + types/workstation/users/me/home/dot_config/editor/encrypted_private_settings.age
+             - types/workstation/users/me/home/dot_config/editor/private_settings
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 ```
 
 Apply and revert write secrets decrypted, for their owner only. Review shows them decrypted.
@@ -173,33 +190,35 @@ Apply and revert write secrets decrypted, for their owner only. Review shows the
 ```console
 $ sudo rm /etc/wifi.conf && echo "MINE" > ~/.ssh/id_test
 $ echo y | sudo mothership apply
-Coming from the fleet · 1
-  Files
-    + /etc/wifi.conf  create  secret
+Coming from the fleet
+  files      + /etc/wifi.conf  secret
 
-Left alone, since they were edited on this machine:
-  Files
-    ~ ~/.ssh/id_test  edited  secret
+Apply? [y/N] y
+  ✓ files         changed /etc/wifi.conf
 
-1 changed on this machine, for sudo mothership review
-Apply [y/N]? y
+✓ Applied 1 change
+→ sudo mothership review   1 to settle
 $ sudo stat -c '%a %U' /etc/wifi.conf && sudo cat /etc/wifi.conf
 600 root
 psk=WIFI-SECRET
 $ printf 'r\ny\n' | sudo mothership review
-[1/1] Files
-    ~ ~/.ssh/id_test  edited  secret
-      @@ -1 +1 @@
-      -SSH-SECRET
-      +MINE
-  a  add         copy this machine's version into chezmoi, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › r
-1 reverted
-Then on this machine:
-  ~/.ssh/id_test: write the fleet's version
-Revert them [y/N]? y
+1 of 1
+
+  files      ~ ~/.ssh/id_test  secret
+
+               │ -SSH-SECRET
+             1 │ +MINE
+
+  a add      copy this machine's version into chezmoi, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› r
+
+Back on this machine
+  files      ~ ~/.ssh/id_test
+
+Revert? [y/N] y
+✓ Reverted 1 change
 $ stat -c '%a' ~/.ssh/id_test && cat ~/.ssh/id_test
 600
 SSH-SECRET
@@ -211,19 +230,23 @@ is one.
 ```console
 $ echo "psk=OTHER" | sudo install -m 600 /dev/stdin /etc/wifi.conf
 $ printf 'r\ny\n' | sudo mothership review
-[1/1] Files
-    ~ /etc/wifi.conf  edited  secret
-      @@ -1 +1 @@
-      -psk=WIFI-SECRET
-      +psk=OTHER
-  a  add         copy it into the type's etc/, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › r
-1 reverted
-Then on this machine:
-  /etc/wifi.conf: write the fleet's version
-Revert them [y/N]? y
+1 of 1
+
+  files      ~ /etc/wifi.conf  secret
+
+               │ -psk=WIFI-SECRET
+             1 │ +psk=OTHER
+
+  a add      copy it into the type's etc/, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› r
+
+Back on this machine
+  files      ~ /etc/wifi.conf
+
+Revert? [y/N] y
+✓ Reverted 1 change
 $ sudo cat /etc/wifi.conf
 psk=WIFI-SECRET
 ```
@@ -238,27 +261,19 @@ $ sudo mv /etc/mothership/key.txt /root/laptop.txt && sudo mv /etc/mothership/si
 $ printf 'name = "desktop"\ntype = "workstation"\n' | sudo tee /etc/mothership/machine.toml >/dev/null
 $ echo y | sudo mothership apply &>/dev/null
 $ sudo mothership scan
-Needs attention · 5
-  Files
-    ? /etc/wifi.conf             locked  this machine's key isn't on its list
-    ? ~/.config/app/token        locked  this machine's key isn't on its list
-    ? ~/.config/editor/settings  locked  this machine's key isn't on its list
-    ? ~/.ssh/id_test             locked  this machine's key isn't on its list
-  Keys
-    \+ desktop +not trusted +run `sudo mothership trust desktop workstation root=age1[a-z0-9]+ me=age1[a-z0-9]+ 'me=ssh-ed25519 [A-Za-z0-9+/]+' 'signing=ssh-ed25519 [A-Za-z0-9+/]+'` on a machine that signs for the fleet (re)
+Needs attention
+  files      ? /etc/wifi.conf             locked  this machine's key isn't on its list
+             ? ~/.config/app/token        locked  this machine's key isn't on its list
+             ? ~/.config/editor/settings  locked  this machine's key isn't on its list
+             ? ~/.ssh/id_test             locked  this machine's key isn't on its list
+  keys       + desktop                    not trusted
 
-5 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   5 to settle
+→ On a machine that signs for the fleet, run
+sudo mothership trust desktop workstation root=age1[a-z0-9]+ me=age1[a-z0-9]+ 'me=ssh-ed25519 [A-Za-z0-9+/]+' 'signing=ssh-ed25519 [A-Za-z0-9+/]+' (re)
 $ echo y | sudo mothership apply
-Left alone, since this machine's key can't open them:
-  Files
-    ? /etc/wifi.conf             locked  this machine's key isn't on its list
-    ? ~/.config/app/token        locked  this machine's key isn't on its list
-    ? ~/.config/editor/settings  locked  this machine's key isn't on its list
-    ? ~/.ssh/id_test             locked  this machine's key isn't on its list
-
-5 changed on this machine, for sudo mothership review
-Nothing to apply.
+✓ Nothing to apply
+→ sudo mothership review   5 to settle
 ```
 
 Back on the laptop, a template takes a secret value from my home's `.secrets/` folder, which
@@ -275,7 +290,7 @@ $ cd /var/lib/mothership/fleet/types/workstation/users/me/home && mkdir .secrets
 > echo "PROXY-SECRET" | chezmoi encrypt > .secrets/proxy-key.age &&
 > echo '{{ include ".secrets/proxy-key.age" | decrypt | trim }}' > dot_proxy.tmpl &&
 > echo y | sudo mothership commit "Read the proxy key"
-Error: machines couldn't load the fleet after this change, so nothing changed: loading the server type: types/workstation/users/me/home/dot_proxy.tmpl reads a secret, so only its owner may read it: add `private_` to its name
+✗ machines couldn't load the fleet after this change, so nothing changed: loading the server type: types/workstation/users/me/home/dot_proxy.tmpl reads a secret, so only its owner may read it: add `private_` to its name
 [exit 1]
 $ cd /var/lib/mothership/fleet/types/workstation/users/me/home && mv dot_proxy.tmpl private_dot_proxy.tmpl &&
 > echo y | sudo mothership commit "Read the proxy key" >/dev/null
@@ -285,29 +300,27 @@ PROXY-SECRET
 $ printf '*\ny\n' | sudo mothership trust desktop workstation root="$(sudo grep -o 'age1.*' /root/desktop.txt)" \
 > me="$(grep -o 'age1.*' ~/desktop.txt)" me="$(cat ~/.ssh/id_ed25519.pub)" \
 > signing="$(sudo ssh-keygen -y -f /root/desktop-signing)"
-desktop may change: Enter for types/workstation, * for everything, or folders separated by spaces › *
-Re-encrypting:
-  /etc/wifi.conf             workstation/root
-  .secrets/proxy-key.age     workstation/me
-  ~/.config/app/token        workstation/me
-  ~/.config/editor/settings  workstation/me
-  ~/.ssh/id_test             workstation/me
-desktop opens the 0 secrets of server/root now.
-desktop opens the 0 secrets of server/me now.
-desktop opens the 1 secrets of workstation/root now.
-desktop opens the 4 secrets of workstation/me now.
-workstation/me on desktop has an SSH key in the fleet now.
-desktop signs for the fleet now.
-Trust desktop as workstation:
-  A machines/desktop.toml
-  M types/workstation/etc/wifi.conf.age
-  M types/workstation/users/me/home/.secrets/proxy-key.age
-  M types/workstation/users/me/home/dot_config/app/encrypted_private_token.age
-  M types/workstation/users/me/home/dot_config/editor/encrypted_private_settings.age
-  M types/workstation/users/me/home/private_dot_ssh/encrypted_private_id_test.age
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust desktop as workstation (re)
-On desktop, type this code: [0-9a-f]{12} (re)
+What may desktop sign?
+  Enter types/workstation
+  *     everything
+  or folders, separated by spaces
+› *
+
+To the fleet
+  commit     Trust desktop as workstation
+  signs      everything
+  opens      1 secret of root and 4 of me
+  ssh        me
+  files      + machines/desktop.toml
+             ~ types/workstation/etc/wifi.conf.age
+             ~ types/workstation/users/me/home/.secrets/proxy-key.age
+             ~ types/workstation/users/me/home/dot_config/app/encrypted_private_token.age
+             ~ types/workstation/users/me/home/dot_config/editor/encrypted_private_settings.age
+             ~ types/workstation/users/me/home/private_dot_ssh/encrypted_private_id_test.age
+
+Commit and push? [y/N] y
+✓ Pushed
+→ On desktop, type the code [0-9a-f]{12} (re)
 ```
 
 On the desktop, everything opens. It retires the laptop and lists what to change.
@@ -320,20 +333,21 @@ $ printf 'name = "desktop"\n' | sudo tee /etc/mothership/machine.toml >/dev/null
 $ echo y | sudo mothership apply >/dev/null
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 $ yes | sudo mothership retire machine
-machine signs nothing now.
-machine can still open these secrets of workstation/root, so change them:
-  /etc/wifi.conf
-machine can still open these secrets of workstation/me, so change them:
-  .secrets/proxy-key.age
-  ~/.config/app/token
-  ~/.config/editor/settings
-  ~/.ssh/id_test
-Retire machine:
-  D machines/machine.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Retire machine (re)
+To the fleet
+  commit             Retire machine
+  signs              machine signs nothing from now on
+  files              - machines/machine.toml
+
+Change these secrets, since the machine can still open them
+  workstation/root   /etc/wifi.conf
+  workstation/me     .secrets/proxy-key.age
+                     ~/.config/app/token
+                     ~/.config/editor/settings
+                     ~/.ssh/id_test
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ ls /var/lib/mothership/fleet/machines
 desktop.toml
 $ chezmoi execute-template < /var/lib/mothership/fleet/types/workstation/users/me/home/private_dot_proxy.tmpl
@@ -353,13 +367,16 @@ $ cd /var/lib/mothership/fleet/types/workstation && for service in app web; do
 > echo 'services: {app: {}}' > services/$service/compose.yaml; done &&
 > echo y | sudo mothership commit "Add app and web" >/dev/null
 $ printf 'TOKEN-SHARED\ny\n' | sudo mothership secret app web token
-token's value 
-Set token of workstation/app, workstation/web:
-  A shared/.secrets/token.age
-  A types/workstation/services/app/secrets/token.age
-  A types/workstation/services/web/secrets/token.age
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Set token of workstation/app, workstation/web (re)
+token's value ›
+
+To the fleet
+  commit     Set token of workstation/app, workstation/web
+  files      + shared/.secrets/token.age
+             + types/workstation/services/app/secrets/token.age
+             + types/workstation/services/web/secrets/token.age
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && readlink types/workstation/services/*/secrets/token.age
 ../../../../../shared/.secrets/token.age
 ../../../../../shared/.secrets/token.age

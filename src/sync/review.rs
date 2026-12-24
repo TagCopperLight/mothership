@@ -2,16 +2,20 @@ use crate::{
     fleet::edit::{self, Add, Applied, OwnerOnly},
     fleet::{
         Fleet, checkout,
-        stage::{self, Advance, Stage},
+        git::short,
+        stage::{self, Advance, Outcome as Pushed, Stage, UNCHANGED},
     },
     sync::answer::{Answer, Offer},
     sync::item::{Adding, Change, Item},
+    sync::kind::Kind,
     sync::record::Record,
     sync::revert,
-    sync::scan::{self, Columns, json},
+    sync::scan::{self, json},
     system::host,
     trust::sign::{self, Signer},
-    util::prompt::{self, Prompt},
+    util::output::{self, Block, Mark, Next, Row},
+    util::progress,
+    util::prompt::{self, MenuLine, Prompt},
     util::style::{self, Paint, Style},
 };
 use anyhow::{Context, Result, bail};
@@ -42,7 +46,7 @@ pub fn run(file: Option<&Path>) -> Result<()> {
         Err(e) => {
             stage.finish()?;
             if prompt::stopped(&e) {
-                println!("Nothing changed.");
+                println!("{UNCHANGED}");
                 return Ok(());
             }
             return Err(e);
@@ -53,48 +57,81 @@ pub fn run(file: Option<&Path>) -> Result<()> {
         parts if parts.is_empty() => format!("Review on {}", host::name()?),
         parts => format!("Review on {}: {}", host::name()?, parts.join(", ")),
     };
+    let left = answers.left(&report);
     let prepared = stage.prepare(&checkout::author(fleet.admin())?, &message, &key)?;
-    if prepared.is_none() && answers.reverts.is_empty() {
-        return stage.finish();
-    }
-    if let Some(prepared) = &prepared {
-        prepared.show()?;
-    }
-    if !answers.reverts.is_empty() || !answers.owner_only.is_empty() {
-        println!("Then on this machine:");
-        for (subject, revert) in &answers.reverts {
-            println!("  {}: {}", subject, revert.1.describe());
-        }
-        for (subject, _) in &answers.owner_only {
-            println!("  {subject}: make it readable by its owner only");
-        }
-    }
     let question = match (&prepared, answers.reverts.is_empty()) {
         (Some(_), true) => "Commit and push",
         (Some(_), false) => "Commit, push and revert",
-        (None, _) => "Revert them",
+        (None, false) => "Revert",
+        (None, true) => {
+            match answers.answered.is_empty() && left.review == 0 {
+                true => output::done("Nothing to review"),
+                false => println!("{UNCHANGED}"),
+            }
+            left.say();
+            return stage.finish();
+        }
     };
+    let mut blocks = Vec::new();
+    if let Some(prepared) = &prepared {
+        blocks.push(prepared.block(Vec::new())?);
+    }
+    blocks.push(answers.here(fleet));
+    output::show(&blocks);
+    println!();
     if !prompt.confirm(question)? {
-        println!("Nothing changed.");
+        println!("{UNCHANGED}");
         return stage.finish();
     }
-    if let Some(prepared) = prepared {
-        prepared.publish(fleet.admin(), Advance::Merge)?;
-    }
+    let pushed = match prepared {
+        Some(prepared) => match prepared.publish(fleet.admin(), Advance::Merge)? {
+            Pushed::Pushed(commit) => Some(commit),
+            _ => None,
+        },
+        None => None,
+    };
     for owner_only in answers.owner_only.iter().flat_map(|(_, all)| all) {
         owner_only.run()?;
     }
-    revert_all(fleet, &answers.reverts)?;
+    let reverted = revert_all(fleet, &answers.reverts)?;
+    let said = [
+        pushed.map(|commit| format!("pushed {}", short(&commit))),
+        (reverted > 0).then(|| format!("reverted {}", style::count(reverted, "change"))),
+    ];
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    if !said.is_empty() {
+        output::done(style::capitalize(&style::list(&said)));
+    }
+    left.say();
     stage.finish()
+}
+
+struct Left {
+    review: usize,
+    apply: usize,
+}
+
+impl Left {
+    fn say(&self) {
+        let steps = [Next::review(self.review), Next::apply(self.apply)];
+        output::next(steps.into_iter().flatten());
+    }
+}
+
+struct Reverting<'a> {
+    item: &'a Item,
+    subject: String,
+    revert: revert::Owned<'a>,
 }
 
 struct Answers<'a> {
     items: &'a [Item],
     tally: Tally,
-    reverts: Vec<(String, revert::Owned<'a>)>,
-    owner_only: Vec<(String, Vec<OwnerOnly>)>,
+    reverts: Vec<Reverting<'a>>,
+    owner_only: Vec<(&'a Item, Vec<OwnerOnly>)>,
     answered: Vec<&'a Item>,
     settled: Vec<&'a Item>,
+    opened: usize,
 }
 
 enum Outcome {
@@ -112,6 +149,37 @@ impl<'a> Answers<'a> {
             owner_only: Vec::new(),
             answered: Vec::new(),
             settled: Vec::new(),
+            opened: 0,
+        }
+    }
+
+    fn here(&self, fleet: &Fleet) -> Block {
+        let reverts = self.reverts.iter().map(|reverting| {
+            let revert = reverting.revert.1;
+            let label = scan::label(fleet, reverting.item);
+            let row = Row::marked(label, reverting.item.undone(), &reverting.subject);
+            match revert.fits_a_sign() {
+                true => row,
+                false => row.saying(revert.describe(), None),
+            }
+        });
+        let owner_only = self.owner_only.iter().map(|(item, _)| {
+            Row::marked(scan::label(fleet, item), Mark::Changed, &item.subject)
+                .saying("only its owner may read it", None)
+        });
+        Block {
+            title: "Back on this machine",
+            paint: Paint::Yellow,
+            rows: reverts.chain(owner_only).collect(),
+        }
+    }
+
+    fn left(&self, report: &scan::Report) -> Left {
+        let reviewed = report.shown.iter().filter(|item| item.reviewed()).count();
+        let sorted = self.answered.len() + self.settled.len() - self.tally.passed;
+        Left {
+            review: reviewed + self.opened - sorted,
+            apply: report.shown.len() - reviewed,
         }
     }
 
@@ -214,13 +282,13 @@ impl<'a> Answers<'a> {
         {
             return Ok(Outcome::Unsignable(why));
         }
-        self.reverts.extend(
-            reverts
-                .into_iter()
-                .map(|(subject, revert)| (subject.to_owned(), (item.member, revert))),
-        );
-        self.owner_only
-            .extend(then.map(|then| (item.subject.clone(), then)));
+        let reverts = reverts.into_iter().map(|(subject, revert)| Reverting {
+            item,
+            subject: subject.to_owned(),
+            revert: (item.member, revert),
+        });
+        self.reverts.extend(reverts);
+        self.owner_only.extend(then.map(|then| (item, then)));
         self.answered.push(item);
         self.settled.extend(shared_with);
         self.tally.count(answer);
@@ -238,16 +306,6 @@ struct Tally {
 }
 
 impl Tally {
-    fn counts(&self) -> [(usize, &'static str, Paint); 5] {
-        [
-            (self.added, "added", Paint::Green),
-            (self.shared, "shared", Paint::Green),
-            (self.reverted, "reverted", Paint::Yellow),
-            (self.ignored, "ignored", Paint::Dim),
-            (self.passed, "passed", Paint::Dim),
-        ]
-    }
-
     fn parts(&self) -> Vec<String> {
         [
             (self.added, "added"),
@@ -337,9 +395,6 @@ fn from_file<'a>(
             }
         }
     }
-    let reviewed = report.shown.iter().filter(|item| item.reviewed()).count();
-    answers.tally.passed += reviewed - given.answers.len() - answers.settled.len();
-    summary(&answers.tally, Style::stdout());
     Ok(answers)
 }
 
@@ -357,50 +412,58 @@ fn ask<'a>(
 
     let mut answers = Answers::new(&report.shown);
     let mut last: Option<String> = None;
+    let mut first = true;
     let mut n = 0;
     'items: while let Some(item) = queue.pop_front() {
         if style.terminal {
             print!("{}", style::CLEAR);
             if let Some(last) = last.take() {
-                println!("{}\n", style.paint(last, &[Paint::Dim]));
+                println!("{} {}\n", style.done(), style.paint(last, &[Paint::Dim]));
             }
+        } else if !std::mem::take(&mut first) {
+            println!();
         }
-        let mut header = format!("[{}/{}] {}", n + 1, total, scan::heading(fleet, item));
-        if style.terminal {
-            header = format!(
-                "{}  {}",
-                style.paint(header, &[Paint::Bold]),
-                progress(n, total, style)
-            );
+        let header = style.paint(format!("{} of {total}", n + 1), &[Paint::Bold]);
+        match style.terminal {
+            true => println!("{header}  {}", bar(n, total, style)),
+            false => println!("{header}"),
         }
-        println!("{header}");
-        println!("{}", scan::line(item, style, Columns::of(&[item])));
-        item.preview.show(&item.seen, style.color);
+        println!();
+        output::show_row(scan::row(fleet, item));
+        if item.kind == Kind::Key {
+            scan::print_trust(fleet)?;
+        }
+        println!();
+        if item.preview.show(&item.seen, style) {
+            println!();
+        }
 
         let offer = Offer::of(item);
         let choices = offer.choices();
-        let key = |answer: Answer| style.paint(answer.key(), &[Paint::Bold, Paint::Cyan]);
-        for (answer, what) in &choices {
-            println!("  {}  {:10}  {what}", key(*answer), answer.name());
-        }
-        if let Adding::Refused(why) = item.add {
-            let why = format!("can't add: {why}");
-            println!("  {}", style.paint(why, &[Paint::Dim]));
-        }
-        let always: Vec<String> = Answer::ALWAYS
-            .iter()
-            .map(|answer| format!("{} {}", key(*answer), answer.name()))
-            .collect();
-        println!("  {}", always.join(" · "));
         let mut keys: Vec<(char, Answer)> = choices
             .iter()
             .map(|(answer, _)| *answer)
             .chain(Answer::ALWAYS)
             .map(|answer| (answer.key(), answer))
             .collect();
+        let shown: Vec<String> = keys.iter().map(|(key, _)| key.to_string()).collect();
+        let mut lines = shown.iter().zip(&keys).map(|(key, (_, answer))| {
+            let about = choices
+                .iter()
+                .find(|(offered, _)| offered.key() == answer.key())
+                .map_or("", |(_, about)| about);
+            MenuLine::new(key, answer.name(), about)
+        });
+        let offered: Vec<MenuLine> = lines.by_ref().take(choices.len()).collect();
+        let always: Vec<MenuLine> = lines.collect();
+        if let Adding::Refused(why) = item.add {
+            let why = format!("  can't add: {why}");
+            println!("{}", style.paint(why, &[Paint::Dim]));
+        }
+        prompt::show_menu(&offered, &always);
 
         loop {
-            let answer = match prompt.ask("  ›", &keys)? {
+            let answer = match prompt.ask(prompt::ASKS, &keys)? {
                 None | Some(Answer::Quit) => {
                     queue.push_front(item);
                     break 'items;
@@ -415,14 +478,15 @@ fn ask<'a>(
                         queue.push_front(file);
                     }
                     total += files.len() - 1;
-                    last = Some(format!("{}: opened", style::clean(&item.subject)));
+                    answers.opened += files.len() - 1;
+                    last = Some(format!("{} opened", style::clean(&item.subject)));
                     continue 'items;
                 }
                 Some(answer) => answer,
             };
             match answers.answer(answer, item, fleet, stage, signer, prompt) {
                 Ok(Outcome::Done(done)) => {
-                    last = Some(format!("{}: {done}", style::clean(&item.subject)));
+                    last = Some(format!("{} {done}", style::clean(&item.subject)));
                     let before = queue.len();
                     queue.retain(|queued| !answers.is_settled(queued));
                     total -= before - queue.len();
@@ -430,13 +494,13 @@ fn ask<'a>(
                 }
                 Ok(Outcome::Declined) => {}
                 Ok(Outcome::Unsignable(why)) => {
-                    println!(
-                        "  this machine can't sign that, so answer it from one that can: {why}"
-                    );
+                    output::failed(format!(
+                        "This machine can't sign that, so answer it from one that can: {why}"
+                    ));
                     keys.retain(|(key, _)| *key != answer.key());
                 }
                 Err(e) if prompt::stopped(&e) => return Err(e),
-                Err(e) => println!("  failed: {}", style::clean(&format!("{e:#}"))),
+                Err(e) => output::failed(style::clean_lines(&format!("{e:#}"))),
             }
         }
         n += 1;
@@ -444,42 +508,13 @@ fn ask<'a>(
 
     if style.terminal {
         print!("{}", style::CLEAR);
-    }
-    if reviewed == 0 {
-        println!("Nothing to review.");
-    } else {
-        summary(&answers.tally, style);
-    }
-    let unseen = queue.len();
-    if unseen > 0 {
-        let what = format!("{unseen} not seen yet, for next time");
-        println!("{}", style.paint(what, &[Paint::Dim]));
-    }
-    let from_fleet = report.shown.len() - reviewed;
-    if from_fleet > 0 {
-        let what = format!("{from_fleet} coming from the fleet, for");
-        println!(
-            "{} {}",
-            style.paint(what, &[Paint::Dim]),
-            style.command("apply")
-        );
+    } else if reviewed > 0 {
+        println!();
     }
     Ok(answers)
 }
 
-fn summary(tally: &Tally, style: Style) {
-    let parts: Vec<String> = tally
-        .counts()
-        .iter()
-        .filter(|(count, ..)| *count > 0)
-        .map(|(count, what, paint)| style.paint(format!("{count} {what}"), &[*paint]))
-        .collect();
-    if !parts.is_empty() {
-        println!("{}", parts.join(", "));
-    }
-}
-
-fn progress(done: usize, total: usize, style: Style) -> String {
+fn bar(done: usize, total: usize, style: Style) -> String {
     const WIDTH: usize = 20;
     let filled = (done * WIDTH).div_ceil(total.max(1));
     format!(
@@ -493,20 +528,28 @@ fn confirm_files(item: &Item, does: &str, prompt: &mut Prompt) -> Result<bool> {
     match &item.folder {
         Some(folder) => {
             let items = style::count(folder.files.len(), folder.noun);
-            prompt.confirm(&format!("  That {does} {items}. Go on"))
+            prompt.confirm(&format!("That {does} {items}. Go on"))
         }
         None => Ok(true),
     }
 }
 
-fn revert_all(fleet: &Fleet, reverts: &[(String, revert::Owned)]) -> Result<()> {
+fn revert_all(fleet: &Fleet, reverts: &[Reverting]) -> Result<usize> {
     let mut record = Record::load()?;
-    for (subject, (member, revert)) in reverts {
+    let mut done = 0;
+    for reverting in reverts {
+        let (member, revert) = reverting.revert;
         let user = member.map(|i| fleet.members[i].name.as_str());
-        match revert::run(fleet, &[(*member, revert)]) {
-            Ok(()) => record.reverted(user, revert)?,
-            Err(e) => println!("Couldn't revert {subject}: {e:#}"),
+        let task = progress::start(&reverting.subject, "reverting");
+        match revert::run(fleet, &[(member, revert)]) {
+            Ok(()) => {
+                task.clear();
+                record.reverted(user, revert)?;
+                done += 1;
+            }
+            Err(e) => task.failed("couldn't revert it", &format!("{e:#}")),
         }
     }
-    record.save()
+    record.save()?;
+    Ok(done)
 }

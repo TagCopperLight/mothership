@@ -11,6 +11,7 @@ use crate::{
     trust::ssh,
     util::cmd::{self, As},
     util::file,
+    util::output,
     util::prompt::Prompt,
 };
 use anyhow::{Context, Result, bail};
@@ -111,10 +112,9 @@ pub fn run(flags: &Flags, prompt: &mut Prompt) -> Result<()> {
     cmd::status(chroot, "arch-chroot", &args)?;
     disk::close()?;
     Saved::forget()?;
-    println!(
-        "The system is installed. Take out the USB stick and restart: type the disk's \
-         passphrase, and install finishes there."
-    );
+    output::done("The system is installed");
+    println!("Take out the USB stick and restart: type the disk's passphrase, and install");
+    println!("finishes there.");
     Ok(())
 }
 

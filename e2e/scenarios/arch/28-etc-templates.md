@@ -32,7 +32,6 @@ $ stat -c '%a' /etc/secret.key
 ```console
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```
 
 Editing plain text in `/etc/sample.conf` lets review save the change back into the template while
@@ -41,42 +40,50 @@ keeping `{{ .machine }}`, and editing the templated line is refused.
 ```console
 $ sudo sed -i 's/blue/red/' /etc/sample.conf
 $ printf 'a\ny\n' | sudo mothership review
-[1/1] Files
-    ~ /etc/sample.conf  edited
-      @@ -1,3 +1,3 @@
-       machine = machine
-       profile = workstation
-      -color = blue
-      +color = red
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
-1 added
-Review on machine: 1 added:
-  M types/workstation/etc/sample.conf.tmpl
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 1
+
+  files      ~ /etc/sample.conf
+
+             1 │  machine = machine
+             2 │  profile = workstation
+               │ -color = blue
+             3 │ +color = red
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ types/workstation/etc/sample.conf.tmpl
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cat /var/lib/mothership/fleet/types/workstation/etc/sample.conf.tmpl
 machine = {{ .machine }}
 profile = {{ .profile }}
 color = red
 $ sudo sed -i 's/machine = machine/machine = other/' /etc/sample.conf
 $ printf 'a\np\n' | sudo mothership review
-[1/1] Files
-    ~ /etc/sample.conf  edited
-      @@ -1,3 +1,3 @@
-      -machine = machine
-      +machine = other
-       profile = workstation
-       color = red
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
-  failed: types/workstation/etc/sample.conf.tmpl is a template, and this change touches its {{ }} parts: edit it by hand
-  › p
-1 passed
+1 of 1
+
+  files      ~ /etc/sample.conf
+
+               │ -machine = machine
+             1 │ +machine = other
+             2 │  profile = workstation
+             3 │  color = red
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
+✗ types/workstation/etc/sample.conf.tmpl is a template, and this change touches its {{ }} parts: edit it by hand
+› p
+
+Nothing changed
+→ sudo mothership review   1 to settle
 ```

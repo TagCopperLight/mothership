@@ -5,31 +5,29 @@ lists `alpha` and `gamma` and holds `/etc/fleet.conf`.
 
 ```console
 $ sudo mothership scan
-Coming from the fleet · 3
-  Packages
-    + alpha            install
-    + gamma            install
-  Files
-    + /etc/fleet.conf  create
+Coming from the fleet
+  packages   + alpha
+             + gamma
+  files      + /etc/fleet.conf
 
-3 to apply      sudo mothership apply
-\d+ ignored (re)
+→ sudo mothership apply   3 to bring in
 $ echo y | sudo mothership apply
-Coming from the fleet · 3
-  Packages
-    + alpha            install
-    + gamma            install
-  Files
-    + /etc/fleet.conf  create
+Coming from the fleet
+  packages   + alpha
+             + gamma
+  files      + /etc/fleet.conf
 
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      installed alpha and gamma
+  ✓ files         changed /etc/fleet.conf
+
+✓ Applied 3 changes
 $ dpkg-query -W -f '${Package} ${db:Status-Abbrev}\n' alpha gamma
 alpha ii
 gamma ii
 $ sudo mothership scan
 ✓ Nothing differs from the server type
-\d+ ignored (re)
 ```
 
 I install `beta` from apt's sources and `omega`, which I built, and I edit the config file
@@ -40,15 +38,12 @@ $ sudo apt-get install -y beta > /dev/null 2>&1
 $ sudo dpkg -i /local/omega_1_all.deb > /dev/null
 $ echo "volume = 11" | sudo tee /etc/gamma.conf > /dev/null
 $ sudo mothership scan
-Changed on this machine · 3
-  Packages
-    + beta             installed  An app the fleet never lists
-    + omega            installed  An app built on this machine
-  Files
-    ~ /etc/gamma.conf  edited     owned by gamma
+Changed on this machine
+  packages   + beta             An app the fleet never lists
+             + omega            An app built on this machine
+  files      ~ /etc/gamma.conf  owned by gamma
 
-3 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   3 to settle
 ```
 
 Review adds `beta`. apt can't install `omega`, so review refuses it and I pass. The
@@ -56,37 +51,49 @@ file's diff and its revert both come from the package apt keeps in its cache.
 
 ```console
 $ printf 'a\na\np\nr\ny\n' | sudo mothership review
-[1/3] Packages
-    + beta  installed  An app the fleet never lists
-  a  add         add it to `packages` in system.toml
-  r  revert      uninstall
-  i ignore · p pass · q quit
-  › a
-[2/3] Packages
-    + omega  installed  An app built on this machine
-  a  add         add it to `packages` in system.toml
-  r  revert      uninstall
-  i ignore · p pass · q quit
-  › a
-  failed: it is in none of apt's sources. List it in `built_packages` by hand, with where it comes from
-  › p
-[3/3] Files
-    ~ /etc/gamma.conf  edited  owned by gamma
-      @@ -1 +1 @@
-      -volume = 5
-      +volume = 11
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      restore the package's version
-  i ignore · p pass · q quit
-  › r
-1 added, 1 reverted, 1 passed
-Review on machine: 1 added:
-  M types/server/system.toml
-Then on this machine:
-  /etc/gamma.conf: restore the package's version
-Commit, push and revert [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 3
+
+  packages   + beta  An app the fleet never lists
+
+  a add      add it to `packages` in system.toml
+  r revert   uninstall
+  i ignore   p pass     q quit
+› a
+
+2 of 3
+
+  packages   + omega  An app built on this machine
+
+  a add      add it to `packages` in system.toml
+  r revert   uninstall
+  i ignore   p pass     q quit
+› a
+✗ it is in none of apt's sources. List it in `built_packages` by hand, with where it comes from
+› p
+
+3 of 3
+
+  files      ~ /etc/gamma.conf  owned by gamma
+
+               │ -volume = 5
+             1 │ +volume = 11
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   restore the package's version
+  i ignore   p pass     q quit
+› r
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ types/server/system.toml
+
+Back on this machine
+  files      ~ /etc/gamma.conf  restore the package's version
+
+Commit, push and revert? [y/N] y
+✓ Pushed [0-9a-f]{12} and reverted 1 change (re)
+→ sudo mothership review   1 to settle
 $ cat /etc/gamma.conf
 volume = 5
 $ git -C /var/lib/mothership/fleet show -U0 HEAD | grep '^[+-] '
@@ -103,14 +110,17 @@ $ cd /var/lib/mothership/fleet &&
 > sed -i '/"alpha",/d; /"gamma",/d' types/server/system.toml
 > echo y | sudo mothership commit "Drop alpha and gamma" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 2
-  Packages
-    - alpha  uninstall  A library other packages need
-    - gamma  uninstall  An app with a config file
+Coming from the fleet
+  packages   - alpha  A library other packages need
+             - gamma  An app with a config file
 
-2 changed on this machine, for sudo mothership review
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      uninstalled gamma
+                  alpha stays installed, as epsilon needs it
+
+✓ Applied 2 changes
+→ sudo mothership review   2 to settle
 $ dpkg-query -W -f '${Package} ${db:Status-Abbrev}\n' alpha epsilon
 alpha ii
 epsilon ii

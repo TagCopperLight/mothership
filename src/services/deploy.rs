@@ -12,6 +12,7 @@ use crate::{
     util::file,
     util::hash,
     util::log::{self, Level},
+    util::progress::{self, Task},
     util::style,
     util::walk,
 };
@@ -220,16 +221,18 @@ fn report_text(outcome: &Outcome, before: Option<&Deployed>, after: &Deployed) -
     [vec![title], body].concat().join("\n\n")
 }
 
-pub fn removed(places: &Places, name: &str) {
-    log::topic(
+pub fn removed(places: &Places, name: &str, task: Task) {
+    let kept = places.data(name);
+    task.done(format!("removed, keeping {}", kept.display()));
+    log::journal(
         Level::Info,
         &topic(name),
-        &format!("Removed, keeping {}", places.data(name).display()),
+        &format!("Removed, keeping {}", kept.display()),
     );
 }
 
 pub fn started(name: &str) {
-    log::topic(Level::Info, &topic(name), "Started");
+    log::journal(Level::Info, &topic(name), "Started");
 }
 
 pub fn fingerprint(service: &Service, rendered: &Rendered) -> String {
@@ -585,9 +588,7 @@ pub fn deploy(
         if !unconfirmed.waits(&wanted.key, image_name, &image.pin()) {
             continue;
         }
-        style::step(&format!(
-            "Checking where {name}'s {image_name} image comes from"
-        ));
+        progress::now(&format!("checking where its {image_name} image comes from"));
         if let Some(why) = engine.confirm(&wanted.key, image, &image.pin())? {
             entry.fleet = wanted.fleet.clone();
             entry.problem = Some(Problem {
@@ -638,7 +639,7 @@ pub fn deploy(
     };
     let started = (|| -> Result<Option<Failure>> {
         if let Some(update) = &mut entry.update {
-            style::step(&format!("Stopping {name} and copying its data"));
+            progress::now("stopping it and copying its data");
             engine.stop(name)?;
             engine.snapshot(name, &data, &update.parts)?;
             update.step = Step::Snapshotted;
@@ -648,11 +649,11 @@ pub fn deploy(
             engine.give(&data, &owners)?;
         }
         join_links(engine, places, name)?;
-        style::step(&format!("Starting {name}"));
+        progress::now("starting it");
         if let Err(e) = engine.up(&project) {
             return Ok(Some(Failure::compose(&e)));
         }
-        style::step(&format!("Checking that {name} stays healthy"));
+        progress::now("checking that it stays healthy");
         Ok(match engine.health(name, &checks(places, name)?)? {
             Health::Healthy => None,
             Health::Unhealthy(failure) => Some(failure),
@@ -721,9 +722,7 @@ pub fn prepare_only(
         if !unconfirmed.waits(&wanted.key, image_name, &image.pin()) {
             continue;
         }
-        style::step(&format!(
-            "Checking where {name}'s {image_name} image comes from"
-        ));
+        progress::now(&format!("checking where its {image_name} image comes from"));
         if let Some(why) = engine.confirm(&wanted.key, image, &image.pin())? {
             bail!("{why}");
         }
@@ -755,9 +754,12 @@ pub fn record_prepared(
     wanted: &Wanted,
     unconfirmed: &mut Unconfirmed,
 ) -> Result<()> {
+    let task = progress::start(&wanted.service.name, "preparing it");
     let outcome = prepare_only(engine, places, wanted, unconfirmed);
     unconfirmed.save()?;
-    outcome
+    outcome?;
+    task.done("ready, and starts after the restore");
+    Ok(())
 }
 
 pub fn record(
@@ -766,8 +768,10 @@ pub fn record(
     wanted: &Wanted,
     state: &mut State,
     unconfirmed: &mut Unconfirmed,
-) -> Result<()> {
+) -> Result<bool> {
     let name = &wanted.service.name;
+    let task = progress::start(name, "checking it");
+    let mut failed = false;
     let before = state.services.get(name).cloned();
     let mut save = |entry: &Deployed| {
         state.services.insert(name.clone(), entry.clone());
@@ -782,16 +786,21 @@ pub fn record(
         &mut save,
     );
     if let Ok((entry, outcome)) = &deployed {
-        log::topic(
-            outcome.level(),
-            &topic(name),
-            &report_text(outcome, before.as_ref(), entry),
-        );
+        let report = report_text(outcome, before.as_ref(), entry);
+        log::journal(outcome.level(), &topic(name), &report);
+        let title = style::lower(report.lines().next().unwrap_or_default());
+        match outcome.level() {
+            Level::Info => task.done(title),
+            Level::Warn | Level::Error => {
+                task.failed(title, outcome.failure().map_or("", |failure| &failure.full));
+                failed = true;
+            }
+        }
         state.services.insert(name.clone(), entry.clone());
     }
     state.save()?;
     unconfirmed.save()?;
-    deployed.map(drop)
+    deployed.map(|_| failed)
 }
 
 impl<'a> Wanted<'a> {
@@ -877,7 +886,7 @@ fn prepare_with(
     if publish {
         write_override(places, service, &service.pins(), Stage::Published(&checked))?;
     }
-    style::step(&format!("Pulling {}'s images", service.name));
+    progress::now("pulling its images");
     engine.pull(project)?;
     let owners = owner::wanted(
         &checked,
@@ -918,7 +927,7 @@ fn roll_back(
     entry: &mut Deployed,
     save: Save,
 ) -> Result<Health> {
-    style::step(&format!("Putting {name} back as it was"));
+    progress::now("putting it back as it was");
     engine.stop(name)?;
     let update = entry.update.as_mut().expect("only an update rolls back");
     if update.step != Step::PutBack {
@@ -938,7 +947,7 @@ fn roll_back(
         dir: places.project(name),
         env: written_env(places, name)?,
     })?;
-    style::step(&format!("Checking that {name} stays healthy"));
+    progress::now("checking that it stays healthy");
     let health = engine.health(name, &checks(places, name)?)?;
     engine.drop_snapshot(name)?;
     Ok(health)
@@ -965,7 +974,6 @@ pub fn describe(pins: &[(&String, &super::Pin)]) -> String {
 }
 
 pub fn remove(engine: &dyn Engine, places: &Places, name: &str, entry: &Deployed) -> Result<()> {
-    style::step(&format!("Removing {name}"));
     engine.down(name)?;
     engine.drop_snapshot(name)?;
     let dir = places.project(name);

@@ -420,7 +420,7 @@ def pinned(image: str, registry: Registry, version: str, mine: bool,
 
 
 def expect(out: subprocess.CompletedProcess, *needles: str, code: int = 0) -> None:
-    text = out.stdout + out.stderr
+    text = " ".join((out.stdout + out.stderr).split())
     if out.returncode != code:
         sys.exit(f"expected exit {code}, got {out.returncode}:\n{text}\nsee {LOG}")
     for needle in needles:
@@ -464,8 +464,8 @@ sudo ip link set {STAND_IN} up
 
     vm.run("sudo install -D -m 644 /dev/null /srv/extra/moved/file")
     started = apply()
-    expect(started, "services/app: Installed", "services/extra: Installed")
-    assert "Started, but" not in started.stdout, "extra's check runs in its container's network"
+    expect(started, "✓ app installed", "✓ extra installed")
+    assert "started, but" not in started.stdout, "extra's check runs in its container's network"
     mapped = int(vm.run("grep ^services: /etc/subuid").stdout.split(":")[1]) + 999
     expect(vm.run("sudo stat -c '%u:%g %a' /srv/extra /srv/extra/moved/file"),
            f"{mapped}:{mapped} 700", f"{mapped}:{mapped} 644")
@@ -477,17 +477,17 @@ sudo ip link set {STAND_IN} up
            "services 700", "root 750")
     ports(vm, image, registry)
     links(vm, image)
-    expect(apply(), "probe  install and start it")
-    expect(apply(), "Nothing to apply.")
+    expect(apply(), "✓ probe installed")
+    expect(apply(), "✓ Nothing to apply")
     stray_link(vm, apply)
     scan = vm.run("sudo mothership scan").stdout
-    assert "Containers" not in scan, scan
+    assert "containers" not in scan, scan
     interface(vm, apply)
     assert linked(vm), "the link works again once Docker and stand0 come back"
 
     def commit(message: str, change: str) -> None:
         vm.run(f"cd {FLEET} && {change}")
-        expect(vm.run(f"sudo mothership commit '{message}'", input="y\n"), "Committed")
+        expect(vm.run(f"sudo mothership commit '{message}'", input="y\n"), "✓ Pushed")
 
     def rejected(message: str, change: str, why: str) -> None:
         vm.run(f"cd {FLEET} && {change}")
@@ -502,15 +502,15 @@ sudo ip link set {STAND_IN} up
 
     late(vm, image, registry, commit, apply)
 
-    expect(vm.run("sudo mothership secret app token", input="n3w-token\ny\n"), "Committed")
+    expect(vm.run("sudo mothership secret app token", input="n3w-token\ny\n"), "✓ Pushed")
     link = vm.run(f"readlink {FLEET}/types/server/services/app/secrets/token.age").stdout
     assert link.strip() == "../../../../../shared/.secrets/token.age", link
-    expect(apply(), "services/app: Applied new settings")
+    expect(apply(), "✓ app applied new settings")
     assert data("app", "token") == "n3w-token", "the secret command reaches the container"
     assert data("app", "conf") == "token = n3w-token\n"
 
     commit("Update app", pin("1.0.1"))
-    expect(apply(), "services/app: Updated 1.0.0 → 1.0.1")
+    expect(apply(), "✓ app updated 1.0.0 → 1.0.1")
     assert data("app", "version") == "1.0.1"
     gone = vm.run("sudo test -e /var/lib/services/snapshots/app", check=False).returncode
     assert gone != 0, "apply deletes the snapshot once the update ends"
@@ -519,27 +519,27 @@ sudo ip link set {STAND_IN} up
     commit("Publish from compose", f"echo '    ports: [\"8080:80\"]' >> {extra}/compose.yaml")
     expect(apply(), "extra publishes ports in compose.yaml: declare them in service.toml", code=1)
     commit("Publish nothing from compose", f"git checkout HEAD~1 -- {extra}/compose.yaml")
-    expect(apply(), "Nothing to apply.")
+    expect(apply(), "✓ Nothing to apply")
     commit("Use the host network", f"echo '    network_mode: host' >> {extra}/compose.yaml")
     expect(apply(), "extra sets network_mode: a container stays on its service's networks", code=1)
     commit("Stay on the service network", f"git checkout HEAD~1 -- {extra}/compose.yaml")
-    expect(apply(), "Nothing to apply.")
+    expect(apply(), "✓ Nothing to apply")
     rejected("Take port 80", f"echo 'ports.public = [\"80/tcp\"]' >> {extra}/service.toml",
              "app's images.app and extra's images.extra both publish 80/tcp on public")
     commit("Publish 8443/tcp", "sed -i 's/\"443\\/udp\"/\"443\\/udp\", \"8443\\/tcp\"/' "
            "types/server/services/app/service.toml")
-    expect(apply(), "services/app: Applied new settings")
+    expect(apply(), "✓ app applied new settings")
     assert running(vm, "extra"), "apply starts a service without a restart policy after Docker restarts"
     assert linked(vm), "the link works again after apply restarts Docker"
     commit("Stop publishing 8443/tcp", "git checkout HEAD~1 -- types/server/services/app/service.toml")
-    expect(apply(), "services/app: Applied new settings")
+    expect(apply(), "✓ app applied new settings")
 
     drop = "git rm -q -r types/server/services/extra types/server/services/lonely"
     rejected("Drop extra", drop, "app's images.app lets extra call it, and the type has no service extra")
     callers.clear()
     commit("Drop extra and the link to it", f"{drop} && {pin('1.0.1')}")
-    expect(apply(), "services/extra: Removed, keeping /srv/extra", "services/lonely: Removed",
-           "services/app: Applied new settings")
+    expect(apply(), "✓ extra removed, keeping /srv/extra", "✓ lonely removed",
+           "✓ app applied new settings")
     assert LINK not in vm.run(f"{AS_SERVICES} network ls").stdout, "apply removes a link nobody needs"
     assert data("extra", "version") == "1.0.0", "a dropped service keeps its data"
     containers = vm.run("sudo -u services env DOCKER_HOST=unix:///run/user/$(id -u services)/docker.sock "
@@ -549,23 +549,23 @@ sudo ip link set {STAND_IN} up
     expect(vm.run("sudo mothership scan"), "/srv/extra", "/srv/stray")
 
     commit("Break app", pin("1.0.2"))
-    expect(apply(), "services/app: Update failed and rolled back", "these services need attention", code=1)
+    expect(apply(), "✗ app update failed and rolled back", "failed: app", code=1)
     assert data("app", "version") == "1.0.1", "the last healthy version runs again"
     assert data("app", "precious") == "kept", "the snapshot is back"
     expect(vm.run("sudo mothership scan"), "not applied", "images.app 1.0.2 failed (app-app-1 reports unhealthy)")
     expect(apply(), "these services need attention", code=1)
 
     scan = vm.run("sudo mothership scan").stdout
-    trust = re.search(r"`(sudo mothership trust [^`]*)`", scan).group(1)
+    trust = re.search(r"^sudo mothership trust .*$", scan, re.M).group()
     probe_ssh = re.search(r"'probe-ssh=([^']*)'", trust).group(1)
-    expect(vm.run(trust, input="y\n"), "minipc/probe changes the versions of the fleet's images now")
+    expect(vm.run(trust, input="y\n"), "probe changes the versions of the fleet's images")
     vm.run(f"echo '{probe_ssh}' >> ~/.ssh/authorized_keys")
     expect(apply(), "these services need attention", code=1)
     expect(vm.run("systemctl is-enabled mothership-probe.timer"), "enabled")
     registry.publish("1.0.3")
     vm.run("sudo systemctl start mothership-probe.service", check=False, timeout=600)
     expect(vm.run("sudo journalctl -u mothership-probe --no-pager"), "Pushed")
-    expect(apply(), "services/app: Updated")
+    expect(apply(), "✓ app updated")
     assert data("app", "version") == "1.0.3"
     digests = vm.run(f"{AS_SERVICES} images --quiet | xargs {AS_SERVICES} image inspect "
                      "--format '{{.RepoDigests}}'").stdout
@@ -576,7 +576,7 @@ sudo ip link set {STAND_IN} up
     assert log.startswith("minipc/probe Update 1 image"), log
 
     commit("Stop publishing 443/udp", "sed -i 's/, \"443\\/udp\"//' types/server/services/app/service.toml")
-    expect(apply(), "services/app: Applied new settings")
+    expect(apply(), "✓ app applied new settings")
     assert reach(vm, "tcp", 80) == "1.0.3"
     assert reach(vm, "udp", 443) == "", "a port the fleet no longer declares is closed"
     allowed = vm.run("systemctl show -p SocketBindAllow mothership-services").stdout
@@ -620,7 +620,7 @@ def links(vm: VM, image: str) -> None:
 def stray_link(vm: VM, apply) -> None:
     vm.run(f"{AS_SERVICES} network create --internal link.app.app.stray && "
            f"{AS_SERVICES} network connect link.app.app.stray lonely-lonely-1")
-    expect(vm.run("sudo mothership scan"), "link.app.app.stray  disconnect its containers and remove it")
+    expect(vm.run("sudo mothership scan"), "- link.app.app.stray")
     apply()
     networks = vm.run(f"{AS_SERVICES} network ls").stdout
     assert "link.app.app.stray" not in networks and LINK in networks, networks
@@ -637,7 +637,7 @@ def last_service(vm: VM, commit, apply) -> None:
     commit("Drop every service and Docker", "git rm -q -r types/server/services && sed -i "
            "'/\"docker-compose\"\\|\"docker.io\"\\|\"rootlesskit\"/d' types/server/system.toml")
     expect(vm.run("sudo mothership scan"), "the type runs no service")
-    expect(apply(), "services/app: Removed", "services/tool: Removed", "Removed the services account")
+    expect(apply(), "✓ app removed", "✓ tool removed", "✓ services removed the account")
     expect(vm.run("id services", check=False), "no such user", code=1)
     left = vm.run("ls -d /var/lib/services /var/lib/systemd/linger/services "
                   "/etc/systemd/system/mothership-services* "
@@ -646,7 +646,7 @@ def last_service(vm: VM, commit, apply) -> None:
     assert left == "", f"apply removes everything it set up for services: {left}"
     assert data_of(vm, "app", "version") == "1.0.3", "the data stays"
     expect(vm.run("sudo mothership scan"), "/srv/app", "no service of the fleet owns it")
-    expect(apply(), "Nothing to apply.")
+    expect(apply(), "✓ Nothing to apply")
 
 
 def interface(vm: VM, apply) -> None:
@@ -671,7 +671,7 @@ def interface(vm: VM, apply) -> None:
     expect(apply(), "app")
     assert reach(vm, "udp", 53, "10.99.0.3") == "1.0.0", "apply binds app to stand0's new address"
     vm.run(f"{AS_SERVICES} stop extra-extra-1")
-    expect(vm.run("sudo mothership scan"), "extra", "start it")
+    expect(vm.run("sudo mothership scan"), "+ extra")
     apply()
     assert running(vm, "extra"), "apply starts a service whose containers all stopped"
 
@@ -690,7 +690,7 @@ services:
     volumes:
       - /srv/late:/data
 END""")
-    expect(apply(), "services/late: Waits for late0 to have an address, and starts then",
+    expect(apply(), "✓ late waits for late0 to have an address, and starts then",
            "late: it waits for late0 to have an address", code=1)
     expect(vm.run("sudo mothership scan"), "late0 has no address yet")
     assert not running(vm, "late"), "late waits for late0"
@@ -706,9 +706,9 @@ END""")
     expect(vm.run("sudo ss -ulnp"), "10.98.0.1:8053")
     assert "late0" not in vm.run("sudo mothership scan").stdout, "late no longer waits"
     commit("Drop late", f"git rm -q -r {folder}")
-    expect(apply(), "services/late: Removed")
+    expect(apply(), "✓ late removed")
     vm.run(f"sudo ip link del {LATE}")
-    expect(apply(), "Nothing to apply.")
+    expect(apply(), "✓ Nothing to apply")
 
 
 def restart_manager(vm: VM) -> None:
@@ -810,7 +810,7 @@ END""")
     workflow = WORKFLOW.read_text()
     vm.run(f"mkdir -p {FLEET}/.github/workflows && "
            f"cat > {FLEET}/.github/workflows/mothership-recipes.yml", input=workflow)
-    expect(vm.run("sudo mothership commit 'Add the recipes workflow'", input="y\n"), "Committed")
+    expect(vm.run("sudo mothership commit 'Add the recipes workflow'", input="y\n"), "✓ Pushed")
     assert "mothership-recipes.yml" not in vm.run("sudo mothership scan").stdout
     steps = yaml.safe_load(workflow)["jobs"]["build"]["steps"]
     script = next(step["run"] for step in steps if step.get("name") == "Build the recipes")
@@ -827,7 +827,7 @@ END""")
     vm.run("sudo systemctl start mothership-probe.service", check=False, timeout=600)
     expect(vm.run(f"git -C {FLEET} fetch -q origin && git -C {FLEET} log -1 --format=%B origin/main"),
            "server/tool tool: 2.0.0 with a new digest")
-    expect(apply(), "services/tool: Installed")
+    expect(apply(), "✓ tool installed")
     assert vm.run("sudo cat /srv/tool/version").stdout == "1.0.1", "the recipe's base runs"
 
     vm.run(f"cd {FLEET} && cat > {folder}/Dockerfile <<'END'\n{dockerfile('2.0.1')}END")

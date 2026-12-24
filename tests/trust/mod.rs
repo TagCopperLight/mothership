@@ -105,6 +105,7 @@ fn trust(fleet: &Fleet, keys: &Keys, host: &str, entries: &[String]) -> Result<V
         entries,
         &mut Prompt::answering("\n"),
     )
+    .map(|trusted| trusted.uploads)
 }
 
 #[test]

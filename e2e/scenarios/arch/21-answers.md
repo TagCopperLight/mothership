@@ -104,7 +104,7 @@ $ digest=$(sed -n 's/^  "digest": "\(.*\)",$/\1/p' /tmp/scan.json) &&
 > printf '{"digest": "%s", "answers": {"0": "add", "1": "add"}}' "$digest" > /tmp/answers.json
 $ echo "theme = light" > ~/.config/newapp/settings.ini
 $ sudo mothership review --answers /tmp/answers.json
-Error: the machine or the fleet changed since the scan these answers follow, so nothing changed: scan again
+✗ the machine or the fleet changed since the scan these answers follow, so nothing changed: scan again
 [exit 1]
 ```
 
@@ -115,7 +115,7 @@ refuses one the item doesn't take.
 $ sudo mothership scan --json | sed -n 's/^  "digest": "\(.*\)",$/\1/p' > /tmp/digest &&
 > printf '{"digest": "%s", "answers": {"1": "revert"}}' "$(cat /tmp/digest)" > /tmp/answers.json
 $ sudo mothership review --answers /tmp/answers.json
-Error: item 1, ~/.config/newapp, takes add, secret, ignore, pass, not revert
+✗ item 1, ~/.config/newapp, takes add, secret, ignore, pass, not revert
 [exit 1]
 ```
 
@@ -124,15 +124,15 @@ Review adds `beta` and the new app, ignores the edit, and answers yes to its own
 ```console
 $ printf '{"digest": "%s", "answers": {"0": "add", "1": "add", "2": "ignore"}}' "$(cat /tmp/digest)" > /tmp/answers.json
 $ sudo mothership review --answers /tmp/answers.json
-  That adds 1 file. Go on [y/N]? y
-2 added, 1 ignored
-Review on machine: 2 added, 1 ignored:
-  M types/workstation/ignore.txt
-  M types/workstation/system.toml
-  A types/workstation/users/me/home/dot_config/newapp/settings.ini
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 2 added, 1 ignored (re)
+  That adds 1 file. Go on? [y/N] y
+To the fleet
+  commit     Review on machine: 2 added, 1 ignored
+  files      ~ types/workstation/ignore.txt
+             ~ types/workstation/system.toml
+             + types/workstation/users/me/home/dot_config/newapp/settings.ini
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```

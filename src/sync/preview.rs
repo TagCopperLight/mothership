@@ -7,6 +7,7 @@ use crate::{
     util::cmd::{self, As},
     util::file,
     util::hash,
+    util::output,
     util::style::{self, Paint, Style},
     util::walk,
 };
@@ -22,7 +23,6 @@ use std::{
 };
 
 const SNIFF: usize = 8 * 1024;
-const INDENT: &str = "      ";
 
 pub enum Preview {
     None,
@@ -120,24 +120,36 @@ impl Preview {
         }
     }
 
-    pub fn show(&self, seen: &Seen, color: bool) {
+    pub fn show(&self, seen: &Seen, style: Style) -> bool {
         let lines = self.lines(seen);
-        let style = Style {
-            terminal: false,
-            color: color && self.is_diff(),
+        let lines = match self.is_diff() {
+            true => numbered(&lines),
+            false => lines.iter().map(|line| (None, line.as_str())).collect(),
         };
-        let width = style::width().saturating_sub(INDENT.len());
-        for line in lines {
+        let digits = lines.iter().filter_map(|(number, _)| *number).max();
+        let digits = digits.map_or(0, |number| number.to_string().len());
+        let side = if digits > 0 { digits + 1 } else { 0 };
+        let gutter = output::NAMES_AT + side + 2;
+        let width = style::width().saturating_sub(gutter);
+        for (number, line) in &lines {
             let paints: &[Paint] = match line.chars().next() {
-                Some('+') => &[Paint::Green],
-                Some('-') => &[Paint::Red],
-                Some('@') => &[Paint::Cyan],
+                Some('+') if self.is_diff() => &[Paint::Green],
+                Some('-') if self.is_diff() => &[Paint::Red],
                 _ => &[],
             };
-            for row in style::wrap(&style::clean(&line), width) {
-                println!("{INDENT}{}", style.paint(row, paints));
+            let mut number = number.map_or(String::new(), |number| number.to_string());
+            for row in style::wrap(&style::clean(line), width) {
+                let side = format!("{:side$}│", format!("{number:>digits$}"));
+                let row = format!(
+                    "{} {}",
+                    style.paint(side, &[Paint::Dim]),
+                    style.paint(row, paints)
+                );
+                println!("{}{}", " ".repeat(output::NAMES_AT), row.trim_end());
+                number.clear();
             }
         }
+        !lines.is_empty()
     }
 
     fn is_diff(&self) -> bool {
@@ -287,6 +299,35 @@ fn diff_bytes(old: &[u8], new: &Path) -> Result<Vec<String>> {
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(old)?;
     diff(file.path(), new)
+}
+
+fn numbered(diff: &[String]) -> Vec<(Option<usize>, &str)> {
+    let mut lines = Vec::new();
+    let mut next = None;
+    for line in diff {
+        let start = line.strip_prefix("@@ ").and_then(|hunk| {
+            let (_, new) = hunk.split_once('+')?;
+            let end = new.find([',', ' '])?;
+            new[..end].parse::<usize>().ok()
+        });
+        if start.is_some() {
+            if next.is_some() {
+                lines.push((None, "…"));
+            }
+            next = start;
+            continue;
+        }
+        let number = match line.starts_with(['-', '\\']) {
+            true => None,
+            false => {
+                let number = next;
+                next = next.map(|number| number + 1);
+                number
+            }
+        };
+        lines.push((number, line.as_str()));
+    }
+    lines
 }
 
 fn hunks(diff: &str) -> Vec<String> {

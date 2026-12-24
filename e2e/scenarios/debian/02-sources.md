@@ -11,17 +11,18 @@ $ cd /var/lib/mothership/fleet
 > sed -i 's/  "gamma",/  "gamma",\n  "delta",/' types/server/system.toml
 > echo y | sudo mothership commit "Add delta" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 2
-  Packages
-    + delta                                   install
-  Files
-    + /etc/apt/sources.list.d/extra.list      create
+Coming from the fleet
+  packages   + delta
+  files      + /etc/apt/sources.list.d/extra.list
 
-Apply [y/N]? y
+Apply? [y/N] y
+  ✓ files         changed /etc/apt/sources.list.d/extra.list
 ...
+  ✓ packages      installed delta
+
+✓ Applied 2 changes
 $ dpkg-query -W -f '${Package} ${db:Status-Abbrev}\n' delta
 delta ii
 $ sudo mothership scan
 ✓ Nothing differs from the server type
-\d+ ignored (re)
 ```

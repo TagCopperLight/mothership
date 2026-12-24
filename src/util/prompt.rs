@@ -1,3 +1,4 @@
+use super::style::{self, Paint, Style};
 use anyhow::{Result, bail};
 use std::{
     fmt,
@@ -29,6 +30,58 @@ impl Choice {
         Choice {
             name: name.into(),
             about: about.into(),
+        }
+    }
+}
+
+pub const ASKS: &str = "›";
+
+pub struct MenuLine<'a> {
+    key: &'a str,
+    name: &'a str,
+    about: &'a str,
+}
+
+impl<'a> MenuLine<'a> {
+    pub fn new(key: &'a str, name: &'a str, about: &'a str) -> Self {
+        MenuLine { key, name, about }
+    }
+}
+
+pub fn show_menu(lines: &[MenuLine], together: &[MenuLine]) {
+    let style = Style::stdout();
+    let all = || lines.iter().chain(together);
+    let key = all().map(|line| style::visible(line.key)).max();
+    let name = all().map(|line| style::visible(line.name)).max();
+    let (key, name) = (key.unwrap_or(0), name.unwrap_or(0));
+    let shown = |line: &MenuLine| {
+        let key = style::pad(&style.paint(line.key, &[Paint::Bold, Paint::Cyan]), key);
+        format!("{key} {}", style::pad(line.name, name))
+    };
+    for line in lines {
+        let line = format!("  {}   {}", shown(line), line.about);
+        println!("{}", line.trim_end());
+    }
+    if !together.is_empty() {
+        let together: Vec<String> = together.iter().map(shown).collect();
+        println!("  {}", together.join("   ").trim_end());
+    }
+}
+
+pub struct Pick<T> {
+    pub key: char,
+    pub name: &'static str,
+    pub about: String,
+    pub value: T,
+}
+
+impl<T> Pick<T> {
+    pub fn new(key: char, name: &'static str, about: impl Into<String>, value: T) -> Self {
+        Pick {
+            key,
+            name,
+            about: about.into(),
+            value,
         }
     }
 }
@@ -121,8 +174,21 @@ impl Prompt {
         }
     }
 
+    pub fn pick<T: Copy>(&mut self, picks: &[Pick<T>]) -> Result<Option<T>> {
+        let keys: Vec<String> = picks.iter().map(|pick| pick.key.to_string()).collect();
+        let lines: Vec<MenuLine> = keys
+            .iter()
+            .zip(picks)
+            .map(|(key, pick)| MenuLine::new(key, pick.name, &pick.about))
+            .collect();
+        show_menu(&lines, &[]);
+        let keys: Vec<(char, T)> = picks.iter().map(|pick| (pick.key, pick.value)).collect();
+        self.ask(ASKS, &keys)
+    }
+
     pub fn confirm(&mut self, question: &str) -> Result<bool> {
-        let question = format!("{question} [y/N]?");
+        let style = Style::stdout();
+        let question = format!("{question}? {}", style.paint("[y/N]", &[Paint::Dim]));
         if let Input::Yes = self.input {
             println!("{question} y");
             return Ok(true);
@@ -167,19 +233,21 @@ impl Prompt {
         match choices {
             [] => bail!("{question}: there is nothing to choose from"),
             [only] => {
-                println!("{question}: {}", only.name);
+                println!("{question} {ASKS} {}", only.name);
                 return Ok(0);
             }
             _ => {}
         }
-        println!("{question}:");
-        let width = choices.iter().map(|c| c.name.len()).max().unwrap_or(0);
-        for (i, choice) in choices.iter().enumerate() {
-            let line = format!("  {}  {:width$}  {}", i + 1, choice.name, choice.about);
-            println!("{}", line.trim_end());
-        }
+        println!("{question}");
+        let numbers: Vec<String> = (1..=choices.len()).map(|n| n.to_string()).collect();
+        let lines: Vec<MenuLine> = numbers
+            .iter()
+            .zip(choices)
+            .map(|(n, choice)| MenuLine::new(n, &choice.name, &choice.about))
+            .collect();
+        show_menu(&lines, &[]);
         loop {
-            let answer = self.line("  ›")?;
+            let answer = self.line("")?;
             let picked = answer
                 .parse::<usize>()
                 .ok()
@@ -198,7 +266,10 @@ impl Prompt {
 
     fn typed(&mut self, question: &str, shown: bool, empty: bool) -> Result<String> {
         loop {
-            print!("{question} ");
+            match question {
+                "" => print!("{ASKS} "),
+                question => print!("{question} {ASKS} "),
+            }
             io::stdout().flush()?;
             let answer = match &mut self.input {
                 Input::Yes => bail!(NO_TERMINAL),

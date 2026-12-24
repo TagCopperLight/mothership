@@ -13,7 +13,6 @@ $ printf 'y\ny\ny\n' | sudo mothership apply &>/dev/null &&
 > yes | sudo mothership trust machine workstation dev="$(sudo cat /home/dev/.ssh/id_ed25519.pub)" > /dev/null
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```
 
 dev's login profile hangs and prints junk, and a fake `chezmoi` waits in dev's own folder.
@@ -24,13 +23,11 @@ $ sudo -u dev bash -c 'printf "echo junk\nsleep 1000\n" > ~/.profile &&
 > mkdir -p ~/.local/bin && printf "#!/bin/sh\necho /etc/passwd\n" > ~/.local/bin/chezmoi &&
 > chmod +x ~/.local/bin/chezmoi'
 $ timeout 60 sudo mothership scan
-Changed on this machine · 2
-  Files · dev
-    + ~/.local/bin/chezmoi  new
-    + ~/.profile            new
+Changed on this machine
+  files · dev   + ~/.local/bin/chezmoi
+                + ~/.profile
 
-2 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   2 to settle
 $ sudo -u dev rm -r /home/dev/.profile /home/dev/.local
 ```
 
@@ -51,16 +48,21 @@ $ echo y | sudo mothership apply &>/dev/null; sudo test -s /etc/mothership/key.t
 $ sudo -u dev bash -c 'echo harmless > ~/.config/devapp/key.txt'
 $ sudo -u dev bash -c '(sleep 3; mv ~/.config/devapp ~/old; ln -s /etc/mothership ~/.config/devapp) >/dev/null 2>&1 &'
 $ (sleep 6; printf 'a\n') | sudo mothership review
-[1/1] Files · dev
-    + ~/.config/devapp/key.txt  new
-      harmless
-  a  add         add it to chezmoi
-  s  secret      add it to chezmoi, encrypted
-  i ignore · p pass · q quit
-  › a
-  failed: opening /home/dev/.config/devapp/key.txt: Permission denied (os error 13)
-  › 
-1 not seen yet, for next time
+1 of 1
+
+  files · dev   + ~/.config/devapp/key.txt
+
+             │ harmless
+
+  a add      add it to chezmoi
+  s secret   add it to chezmoi, encrypted
+  i ignore   p pass     q quit
+› a
+✗ opening /home/dev/.config/devapp/key.txt: Permission denied (os error 13)
+›
+
+Nothing changed
+→ sudo mothership review   1 to settle
 $ sudo grep -rl AGE-SECRET-KEY /var/lib/mothership/fleet
 [exit 1]
 ```

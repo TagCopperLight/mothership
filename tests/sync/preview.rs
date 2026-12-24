@@ -87,7 +87,7 @@ fn what_was_shown_must_match_what_is_added() {
     let digest = |path: &Path| hash::sha256(&file::content(path).unwrap());
     let seen = Seen::default();
     assert!(seen.check(file.path(), &digest(file.path())).is_err());
-    Preview::Contents(file.path().to_path_buf()).show(&seen, false);
+    Preview::Contents(file.path().to_path_buf()).show(&seen, crate::support::PLAIN);
     seen.check(file.path(), &digest(file.path())).unwrap();
     fs::write(file.path(), "two").unwrap();
     assert!(seen.check(file.path(), &digest(file.path())).is_err());
@@ -99,5 +99,32 @@ fn names_preview_lists_the_relative_paths() {
     assert_eq!(
         preview.render(&Seen::default()).unwrap(),
         ["a.conf", "sub/b.conf"]
+    );
+}
+
+#[test]
+fn a_diff_numbers_the_lines_the_machine_has() {
+    let diff = [
+        "@@ -1,3 +1,3 @@",
+        " a",
+        "-b",
+        "+c",
+        "@@ -9 +9,2 @@ fn x()",
+        " d",
+        "+e",
+        "\\ No newline at end of file",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        numbered(&diff),
+        [
+            (Some(1), " a"),
+            (None, "-b"),
+            (Some(2), "+c"),
+            (None, "…"),
+            (Some(9), " d"),
+            (Some(10), "+e"),
+            (None, "\\ No newline at end of file"),
+        ]
     );
 }

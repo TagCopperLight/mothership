@@ -4,6 +4,7 @@ use crate::{
     fleet::Repo,
     util::cmd::{self, As},
     util::file,
+    util::output,
 };
 use anyhow::{Context, Result, bail};
 use std::{fs, path::Path};
@@ -191,7 +192,7 @@ pub fn setup() -> Result<()> {
         0o644,
     )?;
     cmd::root("systemctl", &["enable", SERVICE])?;
-    println!("Secure Boot holds this machine's keys now.");
+    output::done("Secure Boot holds this machine's keys");
     Ok(())
 }
 
@@ -225,7 +226,7 @@ pub fn secure() -> Result<()> {
                  code instead of root= or rd.luks.* in the kernel command line"
             );
         }
-        println!("The TPM opens the disk from now on. Type the passphrase once more:");
+        println!("The TPM opens the disk from now on. Type the passphrase once more");
         cmd::root(
             "systemd-cryptenroll",
             &[

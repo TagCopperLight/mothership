@@ -4,7 +4,7 @@ use crate::{
     package::Db,
     release, services,
     sync::applied::Applied,
-    sync::item::{Change, Secret, Section},
+    sync::item::Section,
     sync::record::{Record, Skipped},
     sync::revert::{self, Machine, Revert, Unit, User},
     sync::scan::{self, Checks},
@@ -12,15 +12,19 @@ use crate::{
     trust::update::{self, Outcome},
     usage,
     util::file,
+    util::output::{self, Next},
     util::parallel::join,
     util::prompt::Prompt,
-    util::style::Style,
+    util::style::{self, Style},
+    util::time,
 };
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::{
     collections::{BTreeSet, HashSet},
+    fmt,
     path::Path,
     thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,9 +39,48 @@ pub enum Mode {
     BeforeRestore,
 }
 
+#[derive(Debug)]
+pub struct Told(String);
+
+impl fmt::Display for Told {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Told {}
+
+#[derive(Default)]
+struct Run {
+    applied: Applied,
+    prepared: BTreeSet<String>,
+    changes: usize,
+    failed: Vec<String>,
+    took: Duration,
+    to_review: usize,
+}
+
+impl Run {
+    fn tell(&self) {
+        let changes = style::count(self.changes, "change");
+        if self.changes == 0 {
+            output::done("Nothing to apply");
+        } else if self.failed.is_empty() {
+            let took = match Style::stdout().terminal && self.took >= Duration::from_secs(1) {
+                true => format!(" in {}", time::lasted(self.took)),
+                false => String::new(),
+            };
+            output::done(format!("Applied {changes}{took}"));
+        } else {
+            let (failed, names) = (self.failed.len(), style::list(&self.failed));
+            output::failed(format!("{failed} of {changes} failed: {names}"));
+        }
+    }
+}
+
 pub fn run() -> Result<()> {
     let mut prompt = Prompt::new();
-    let Some(fleet) = follow(
+    let Some((fleet, run)) = follow(
         &mut |question| prompt.confirm(question),
         ServiceManager::Running,
         Mode::Full,
@@ -45,73 +88,94 @@ pub fn run() -> Result<()> {
     else {
         return Ok(());
     };
-    scan::print_unsaved(&fleet, Unsaved::Uncommitted, Style::stdout())?;
-    settled(&fleet)
+    run.tell();
+    let unsaved = scan::unsaved(&fleet, Unsaved::Uncommitted)?;
+    output::next(Next::review(run.to_review).into_iter().chain(unsaved));
+    settled(&fleet, &run.failed)
 }
 
 pub fn unattended() -> Result<()> {
     match follow(&mut |_| Ok(true), ServiceManager::Running, Mode::Full)? {
-        Some(fleet) => settled(&fleet),
+        Some((fleet, run)) => {
+            run.tell();
+            output::next(Next::review(run.to_review));
+            settled(&fleet, &run.failed)
+        }
         None => Ok(()),
     }
 }
 
 pub fn unasked(service_manager: ServiceManager, mode: Mode) -> Result<()> {
-    follow(&mut |_| Ok(true), service_manager, mode).map(drop)
+    if let Some((_, run)) = follow(&mut |_| Ok(true), service_manager, mode)?
+        && run.changes > 0
+    {
+        run.tell();
+    }
+    Ok(())
 }
 
 fn follow(
     ask: &mut dyn FnMut(&str) -> Result<bool>,
     service_manager: ServiceManager,
     mode: Mode,
-) -> Result<Option<Fleet>> {
-    let mut applied = Applied::default();
-    let mut prepared = BTreeSet::new();
-    match update::follow_fleet(&mut || ask("Update"))? {
+) -> Result<Option<(Fleet, Run)>> {
+    let mut run = Run::default();
+    let mut update = |version: &str| ask(&format!("Update mothership to {version}"));
+    match update::follow_fleet(&mut update)? {
         Outcome::Declined => {
-            println!("Apply stops: the fleet's changes may need that version.");
+            println!("Apply stops: the fleet's changes may need that version");
             return Ok(None);
         }
-        Outcome::Updated(version) => applied.updated(version),
+        Outcome::Updated(version) => run.applied.updated(version),
         Outcome::Current => {}
     }
     let fleet = loop {
-        let (fleet, again) = round(
-            &mut || ask("Apply"),
-            service_manager,
-            mode,
-            &mut applied,
-            &mut prepared,
-        )?;
-        if !again {
-            break fleet;
+        match round(&mut || ask("Apply"), service_manager, mode, &mut run)? {
+            Round::Declined => return Ok(None),
+            Round::Again => {}
+            Round::Last(fleet) => break *fleet,
         }
     };
-    applied.write();
+    run.applied.write();
     usage::keep_completion()?;
     trust::create_keys(&fleet)?;
-    Ok(Some(fleet))
+    Ok(Some((fleet, run)))
 }
 
-fn settled(fleet: &Fleet) -> Result<()> {
-    let problems = services::problems()?;
-    if !problems.is_empty() {
-        anyhow::bail!("these services need attention:\n{}", problems.join("\n"));
+fn settled(fleet: &Fleet, failed: &[String]) -> Result<()> {
+    let services = services::problems()?;
+    let releases = release::apply::problems(fleet)?;
+    let (kind, problems) = match services.is_empty() {
+        true => ("releases", releases),
+        false => ("services", services),
+    };
+    if problems.is_empty() {
+        return Ok(());
     }
-    let problems = release::apply::problems(fleet)?;
-    if !problems.is_empty() {
-        anyhow::bail!("these releases need attention:\n{}", problems.join("\n"));
+    let why = format!("these {kind} need attention:\n{}", problems.join("\n"));
+    let told = problems.iter().all(|problem| {
+        failed
+            .iter()
+            .any(|name| problem.starts_with(&format!("{name}: ")))
+    });
+    match told {
+        true => Err(Told(why).into()),
+        false => Err(anyhow!(why)),
     }
-    Ok(())
+}
+
+enum Round {
+    Declined,
+    Again,
+    Last(Box<Fleet>),
 }
 
 fn round(
     approve: &mut dyn FnMut() -> Result<bool>,
     service_manager: ServiceManager,
     mode: Mode,
-    applied: &mut Applied,
-    prepared: &mut BTreeSet<String>,
-) -> Result<(Fleet, bool)> {
+    run: &mut Run,
+) -> Result<Round> {
     let (fleet, db) = thread::scope(|s| {
         let fleet = s.spawn(Fleet::load);
         let db = s.spawn(Db::load);
@@ -121,14 +185,7 @@ fn round(
     let mut items = scan::checks(&fleet, &db, &record, Checks::Apply)?;
     scan::sort(&fleet, &mut items);
 
-    let (mut todo, mut reverts, mut edited, mut locked, mut unread, mut left) = (
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        0,
-    );
+    let (mut todo, mut reverts, mut left) = (Vec::new(), Vec::new(), 0);
     let mut skipped = Skipped::default();
     let mut held = 0usize;
     let mut newly_prepared = Vec::new();
@@ -165,7 +222,8 @@ fn round(
             (Some(Revert::Machine(Machine::Container(services::Action::Deploy(name)))), _)
                 if item.section == Section::Fleet
                     && mode == Mode::BeforeRestore
-                    && (service_manager == ServiceManager::Missing || prepared.contains(name)) =>
+                    && (service_manager == ServiceManager::Missing
+                        || run.prepared.contains(name)) =>
             {
                 held += 1;
             }
@@ -180,59 +238,43 @@ fn round(
                 reverts.push((member, revert));
             }
             _ if scan::ignored(&fleet, item) => {}
-            _ if item.secret == Secret::Locked => locked.push(item),
-            _ if item.change == Change::Unreadable => unread.push(item),
-            _ if item
-                .reverts()
-                .first()
-                .is_some_and(|(_, revert)| revert.writes_fleet_version()) =>
-            {
-                edited.push(item)
-            }
             _ => left += 1,
         }
     }
 
-    let style = Style::stdout();
-    scan::print_section(&fleet, Section::Fleet, &todo, style);
-    if !skipped.users.is_empty() {
-        println!(
-            "{} left for the machine's first start, which runs a service manager",
-            skipped.users.len()
-        );
+    let plan = scan::block(&fleet, Section::Fleet, todo.iter().copied());
+    if !todo.is_empty() {
+        output::show(&[plan]);
+        println!();
     }
-    if held > 0 {
-        println!("{held} held back until bunker restores the machine's data");
-    }
-    for (items, why) in [
-        (&edited, "they were edited on this machine"),
-        (&locked, "this machine's key can't open them"),
-        (&unread, "mothership couldn't read them"),
+    for (count, why) in [
+        (
+            skipped.users.len(),
+            "left for the machine's first start, which runs a service manager",
+        ),
+        (held, "held back until bunker restores the machine's data"),
     ] {
-        if !items.is_empty() {
-            println!("Left alone, since {why}:");
-            scan::print_groups(&fleet, items, style);
+        if count > 0 {
+            println!("{count} {why}");
         }
     }
-    let review = left + edited.len() + locked.len() + unread.len();
-    if review > 0 {
-        println!(
-            "{review} changed on this machine, for {}",
-            style.command("review")
-        );
-    }
+    run.to_review = left;
     let services_mode = match mode {
         Mode::Full => services::Mode::Full,
         Mode::BeforeRestore => services::Mode::Prepare,
     };
-    if todo.is_empty() {
-        println!("Nothing to apply.");
-    } else if approve()? {
-        revert::run_with(&fleet, &reverts, services_mode)?;
-        prepared.extend(newly_prepared);
-        applied.add(&fleet, &reverts);
-    } else {
-        return Ok((fleet, false));
+    if !todo.is_empty() {
+        if !approve()? {
+            return Ok(Round::Declined);
+        }
+        let started = Instant::now();
+        let failed = revert::run_with(&fleet, &reverts, services_mode)?;
+        println!();
+        run.took += started.elapsed();
+        run.changes += reverts.len();
+        run.failed.extend(failed);
+        run.prepared.extend(newly_prepared);
+        run.applied.add(&fleet, &reverts);
     }
     let mutated_binaries = reverts
         .iter()
@@ -272,5 +314,8 @@ fn round(
             Some(Revert::Machine(Machine::CreateUser { .. }) | Revert::User(User::InitChezmoi))
         )
     });
-    Ok((fleet, again))
+    Ok(match again {
+        true => Round::Again,
+        false => Round::Last(Box::new(fleet)),
+    })
 }

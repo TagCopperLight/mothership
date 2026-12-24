@@ -19,7 +19,7 @@ $ git clone -q --bare ~/fleet.git ~/unsigned.git &&
 > git -C ~/unsigned.git update-ref refs/heads/main "$(git -C ~/unsigned.git commit-tree -m 'The fleet' 'main^{tree}')"
 $ printf 'r\n%s\n' "$(grep AGE-SECRET ~/recovery.txt)" |
 > sudo mothership install --admin me --fleet /home/me/unsigned.git --type server --hostname box 2>&1 | tail -1
-Error: no commit on the fleet's main is signed by the recovery key, so nothing tells which commits to trust: trust this machine from one that signs for the fleet
+✗ no commit on the fleet's main is signed by the recovery key, so nothing tells which commits to trust: trust this machine from one that signs for the fleet
 $ sudo rm -r /var/lib/mothership /etc/mothership
 ```
 
@@ -34,40 +34,57 @@ $ git clone -q ~/fleet.git ~/work && cd ~/work && echo evil > types/server/backd
 $ printf 'r\n%s\nd\n\ny\ny\n' "$(grep AGE-SECRET ~/recovery.txt)" |
 > sudo mothership install --admin me --fleet /home/me/fleet.git --type server --hostname box
 ...
-Run this on a machine that signs for the fleet:
-  sudo mothership trust box server root=age1[a-z0-9]+ me=age1[a-z0-9]+ 'me=ssh-ed25519 [A-Za-z0-9+/]+' 'signing=ssh-ed25519 [A-Za-z0-9+/]+' (re)
-c type the code it prints · r type the recovery key › r
-Recovery key: 
-main holds 1 commit after [0-9a-f]{12}, the last one this machine accepts: (re)
-  [0-9a-f]{12} Thief, \d{4}-\d\d-\d\d: Add a backdoor (re)
-They change:
-  A types/server/backdoor
-v vouch for them, signing on top · d drop them from main · n change nothing › d
-box may change: Enter for types/server, * for everything, or folders separated by spaces › 
-box opens the 0 secrets of server/root now.
-box opens the 0 secrets of server/me now.
-server/me on box has an SSH key in the fleet now.
-box signs for the fleet now.
-Trust box as server:
-  A machines/box.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust box as server (re)
-Coming from the fleet · 3
-  Packages
-    + gamma            install
-  Files
-    + /etc/fleet.conf  create
-    + chezmoi          write its config  its config isn't the one mothership writes
+→ On a machine that signs for the fleet, run
+sudo mothership trust box server root=age1[a-z0-9]+ me=age1[a-z0-9]+ 'me=ssh-ed25519 [A-Za-z0-9+/]+' 'signing=ssh-ed25519 [A-Za-z0-9+/]+' (re)
 
-2 changed on this machine, for sudo mothership review
+  c code       type the code it prints
+  r recovery   type the recovery key
+› r
+Recovery key ›
+
+On main, but not accepted by this machine
+  commit     [0-9a-f]{12}  Add a backdoor  Thief, \d{4}-\d\d-\d\d (re)
+  why        nobody signed it
+  files      + types/server/backdoor
+
+  v vouch   sign on top of it
+  d drop    take it off main
+  q quit    change nothing
+› d
+
+What may box sign?
+  Enter types/server
+  *     everything
+  or folders, separated by spaces
+›
+
+To the fleet
+  commit     Trust box as server
+  signs      types/server
+  ssh        me
+  files      + machines/box.toml
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+Coming from the fleet
+  packages   + gamma
+  files      + /etc/fleet.conf
+             + chezmoi  its config isn't the one mothership writes
+
 ...
-The fleet's packages don't need these 2:
-  beta
-  epsilon
-Remove them [y/N]? y
+  ✓ packages        installed gamma
+  ✓ files           changed /etc/fleet.conf
+  ✓ files           changed the chezmoi config
+
+✓ Applied 3 changes
+...
+Not needed by the fleet's packages
+  packages   - beta
+             - epsilon
+
+Remove them? [y/N] y
 ...
 ✓ Nothing differs from the server type
-\d+ ignored (re)
 $ cat /etc/mothership/machine.toml /etc/hostname
 name = "box"
 box
@@ -88,9 +105,7 @@ Running install again finds everything done.
 
 ```console
 $ sudo mothership install
-...
 ✓ Nothing differs from the server type
-\d+ ignored (re)
 ```
 
 The fleet now has `machines/box.toml`, so a reinstall of `box` takes the type from it. A `--type`
@@ -99,5 +114,5 @@ that says otherwise stops install before it touches anything, naming the file.
 ```console
 $ sudo rm -r /var/lib/mothership /etc/mothership
 $ sudo mothership install --admin me --fleet /home/me/fleet.git --type desktop --hostname box 2>&1 | tail -1
-Error: --type desktop: machines/box.toml says box is a server
+✗ --type desktop: machines/box.toml says box is a server
 ```

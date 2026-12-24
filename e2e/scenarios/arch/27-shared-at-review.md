@@ -15,7 +15,6 @@ $ yes | sudo mothership trust machine workstation root="$(sudo grep -o 'age1.*' 
 > dev="$(sudo cat /home/dev/.ssh/id_ed25519.pub)" >/dev/null
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```
 
 dev and I set up the same tool the same way. Review sees the same new folder in both homes and
@@ -25,24 +24,29 @@ offers to share it. Answering shared on mine settles dev's too.
 $ mkdir -p ~/.config/tool && echo "color = blue" > ~/.config/tool/conf
 $ sudo -u dev bash -c 'mkdir -p ~/.config/tool && echo "color = blue" > ~/.config/tool/conf'
 $ printf 'h\ny\ny\n' | sudo mothership review
-[1/2] Files · dev
-    + ~/.config/tool  new  1 file
-      ── conf
-      color = blue
-  a  add            add it to chezmoi
-  s  secret         add it to chezmoi, encrypted
-  h  shared         add it to shared/ for me too
-  e  shared-secret  add it to shared/ for me too, encrypted
-  i ignore · p pass · q quit
-  › h
-  That adds 1 file. Go on [y/N]? y
-1 shared
-Review on machine: 1 shared:
-  A shared/dot_config/tool/conf
-  A types/workstation/users/dev/home/dot_config/tool/conf
-  A types/workstation/users/me/home/dot_config/tool/conf
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 shared (re)
+1 of 2
+
+  files · dev   + ~/.config/tool  1 file
+
+             │ ── conf
+             │ color = blue
+
+  a add             add it to chezmoi
+  s secret          add it to chezmoi, encrypted
+  h shared          add it to shared/ for me too
+  e shared-secret   add it to shared/ for me too, encrypted
+  i ignore          p pass            q quit
+› h
+  That adds 1 file. Go on? [y/N] y
+
+To the fleet
+  commit     Review on machine: 1 shared
+  files      + shared/dot_config/tool/conf
+             + types/workstation/users/dev/home/dot_config/tool/conf
+             + types/workstation/users/me/home/dot_config/tool/conf
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && find types shared -path '*tool*' -printf '%y %p\n' | sort
 d shared/dot_config/tool
 d types/workstation/users/dev/home/dot_config/tool
@@ -52,7 +56,6 @@ l types/workstation/users/dev/home/dot_config/tool/conf
 l types/workstation/users/me/home/dot_config/tool/conf
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```
 
 We both keep the same login in `~/.netrc`, which only its owner reads, so scan guesses a secret.
@@ -77,23 +80,23 @@ $ sudo mothership scan --json > /tmp/scan.json && grep -o '"answer": "[a-z-]*"' 
 $ printf '{"digest": "%s", "answers": {"1": "shared-secret", "0": "add"}}' \
 > "$(sed -n 's/^  "digest": "\(.*\)",$/\1/p' /tmp/scan.json)" > /tmp/clash.json
 $ sudo mothership review --answers /tmp/clash.json
-Error: ~/.netrc: shared-secret: dev's ~/.netrc has an answer of its own already
+✗ ~/.netrc: shared-secret: dev's ~/.netrc has an answer of its own already
 [exit 1]
 $ printf '{"digest": "%s", "answers": {"1": "shared-secret"}}' \
 > "$(sed -n 's/^  "digest": "\(.*\)",$/\1/p' /tmp/scan.json)" > /tmp/answers.json
 $ sudo mothership review --answers /tmp/answers.json
-1 shared
-Review on machine: 1 shared:
-  A shared/encrypted_private_dot_netrc.age
-  A types/workstation/users/dev/home/encrypted_private_dot_netrc.age
-  A types/workstation/users/me/home/encrypted_private_dot_netrc.age
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 shared (re)
+To the fleet
+  commit     Review on machine: 1 shared
+  files      + shared/encrypted_private_dot_netrc.age
+             + types/workstation/users/dev/home/encrypted_private_dot_netrc.age
+             + types/workstation/users/me/home/encrypted_private_dot_netrc.age
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && grep -q hunter2 shared/encrypted_private_dot_netrc.age || echo encrypted
 encrypted
 $ sudo -u dev chezmoi cat ~dev/.netrc --config /home/dev/.config/chezmoi/chezmoi.toml
 machine example.com password hunter2
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```

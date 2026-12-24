@@ -28,7 +28,7 @@ pub fn diff_dconf(wanted: &dconf::Entries, actual: &dconf::Entries) -> Vec<Item>
     for (key, wanted_val) in wanted {
         match actual.get(key) {
             None => items.push(
-                Item::new(Kind::Dconf, Change::Removed, key, "not set")
+                Item::plain(Kind::Dconf, Change::Removed, key)
                     .noting(format!("= {wanted_val}"))
                     .with(Add::RemoveDconf(vec![key.clone()]))
                     .reverting(revert::User::WriteDconf {
@@ -38,7 +38,7 @@ pub fn diff_dconf(wanted: &dconf::Entries, actual: &dconf::Entries) -> Vec<Item>
                     }),
             ),
             Some(actual_val) if actual_val != wanted_val => items.push(
-                Item::new(Kind::Dconf, Change::Edited, key, "changed")
+                Item::plain(Kind::Dconf, Change::Edited, key)
                     .noting(format!("{wanted_val} → {actual_val}"))
                     .with(Add::SetDconf(BTreeMap::from([(
                         key.clone(),
@@ -58,7 +58,7 @@ pub fn diff_dconf(wanted: &dconf::Entries, actual: &dconf::Entries) -> Vec<Item>
             continue;
         }
         items.push(
-            Item::new(Kind::Dconf, Change::Added, key, "set")
+            Item::plain(Kind::Dconf, Change::Added, key)
                 .noting(format!("= {actual_val}"))
                 .with(Add::SetDconf(BTreeMap::from([(
                     key.clone(),
@@ -156,7 +156,7 @@ pub fn collapse_dconf(fleet: &Fleet, items: &mut Vec<Item>) {
             }
         }
         let keys = style::count(children.len(), "key");
-        let mut item = Item::new(Kind::Dconf, Change::Added, &section, "set")
+        let mut item = Item::plain(Kind::Dconf, Change::Added, &section)
             .noting(keys)
             .with(Add::SetDconf(entries))
             .showing(Preview::Dconf(preview))

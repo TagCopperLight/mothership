@@ -3,6 +3,8 @@ use crate::{
     system::systemd::{self, SYSTEM_DIRS, USER_DIRS},
     util::cmd::{self, As},
     util::file,
+    util::output::{self, Block, Mark, Row},
+    util::style::Paint,
 };
 use anyhow::{Context, Result, anyhow};
 use std::{collections::BTreeSet, fs, path::Path};
@@ -110,10 +112,15 @@ pub fn keep_only(
     if unneeded.is_empty() {
         return Ok(());
     }
-    println!("The fleet's packages don't need these {}:", unneeded.len());
-    for name in &unneeded {
-        println!("  {name}");
-    }
+    let packages = unneeded.iter();
+    output::show(&[Block {
+        title: "Not needed by the fleet's packages",
+        paint: Paint::Yellow,
+        rows: packages
+            .map(|name| Row::marked("packages", Mark::Lost, name))
+            .collect(),
+    }]);
+    println!();
     if !confirm()? {
         return Ok(());
     }

@@ -10,8 +10,9 @@ use crate::{
     trust::sign::{self, Signer},
     trust::verify,
     util::cmd::{self, As},
-    util::prompt::Prompt,
-    util::style,
+    util::output::{self, Block, Mark, Next, Row},
+    util::prompt::{Pick, Prompt},
+    util::style::{self, Paint},
 };
 use anyhow::{Context, Result, bail};
 use ssh_key::PrivateKey;
@@ -23,6 +24,7 @@ use std::{
 };
 
 pub const STAGING: &str = "/var/lib/mothership/staging";
+pub const UNCHANGED: &str = "Nothing changed";
 const STAGED: &str = "refs/mothership/staged";
 
 pub struct Stage {
@@ -53,7 +55,7 @@ pub fn stage(prompt: &mut Prompt) -> Result<Option<Stage>> {
         true => accepted.clone(),
         false => match settle(&git, &accepted, &tip, prompt)? {
             Settle::Nothing => {
-                println!("Nothing changed.");
+                println!("{UNCHANGED}");
                 return Ok(None);
             }
             Settle::Vouch => {
@@ -94,33 +96,40 @@ fn settle(git: &Git, accepted: &str, tip: &str, prompt: &mut Prompt) -> Result<S
         "log",
         "--first-parent",
         "--abbrev=12",
-        "--format=  %h %an, %as: %s",
+        "--format=%h  %s%x00%an, %as",
         &range,
     ])?;
-    let count = log.lines().count();
-    println!(
-        "main holds {} after {}, the last one this machine accepts:",
-        style::count(count, "commit"),
-        short(accepted)
-    );
-    for line in log.lines() {
-        println!("{}", style::clean(line));
-    }
-    println!("They change:");
-    print_files(git, accepted, tip)?;
+    let mut rows: Vec<Row> = log
+        .lines()
+        .map(|line| {
+            let (commit, by) = line.split_once('\0').unwrap_or((line, ""));
+            Row::new("commit", commit).noting(by)
+        })
+        .collect();
+    let refused = verify::check(git, accepted, tip)?.refused;
+    rows.extend(refused.map(|refused| Row::new("why", refused.why)));
+    rows.extend(files(git, accepted, tip)?);
     if let Some(repo) = github::repo(&checkout::origin(&checkout::admin()?)?) {
-        println!("Read them at https://github.com/{repo}/compare/{accepted}...{tip}");
+        let link = format!("https://github.com/{repo}/compare/{accepted}...{tip}");
+        rows.push(Row::new("read", link));
     }
-    let answers = [
-        ('v', Settle::Vouch),
-        ('d', Settle::Drop),
-        ('n', Settle::Nothing),
+    output::show(&[Block {
+        title: "On main, but not accepted by this machine",
+        paint: Paint::Yellow,
+        rows,
+    }]);
+    println!();
+    let picks = [
+        Pick::new('v', "vouch", "sign on top of it", Settle::Vouch),
+        Pick::new('d', "drop", "take it off main", Settle::Drop),
+        Pick::new('q', "quit", "change nothing", Settle::Nothing),
     ];
-    let question = "v vouch for them, signing on top · d drop them from main · n change nothing ›";
-    Ok(prompt.ask(question, &answers)?.unwrap_or(Settle::Nothing))
+    let picked = prompt.pick(&picks)?.unwrap_or(Settle::Nothing);
+    println!();
+    Ok(picked)
 }
 
-fn print_files(git: &Git, base: &str, commit: &str) -> Result<()> {
+fn files(git: &Git, base: &str, commit: &str) -> Result<Vec<Row>> {
     let args = [
         "-c",
         "core.quotePath=false",
@@ -131,10 +140,18 @@ fn print_files(git: &Git, base: &str, commit: &str) -> Result<()> {
         commit,
     ];
     let files = cmd::output(git.command(&args), "git", &args)?;
-    for line in String::from_utf8_lossy(&files).lines() {
-        println!("  {}", style::clean(&line.replacen('\t', " ", 1)));
-    }
-    Ok(())
+    Ok(String::from_utf8_lossy(&files)
+        .lines()
+        .map(|line| {
+            let (status, path) = line.split_once('\t').unwrap_or(("", line));
+            let mark = match status {
+                "A" => Mark::Gained,
+                "D" => Mark::Lost,
+                _ => Mark::Changed,
+            };
+            Row::marked("files", mark, path)
+        })
+        .collect())
 }
 
 fn drop_after(git: &Git, admin: &User, accepted: &str, main: &str) -> Result<()> {
@@ -161,7 +178,27 @@ fn drop_after(git: &Git, admin: &User, accepted: &str, main: &str) -> Result<()>
 pub enum Outcome {
     Unchanged(String),
     Declined,
+    Kept(String),
     Pushed(String),
+}
+
+impl Outcome {
+    pub fn say(&self) {
+        if let Outcome::Pushed(commit) = self {
+            output::done(format!("Pushed {}", short(commit)));
+        }
+    }
+}
+
+pub struct Message<'a> {
+    pub text: &'a str,
+    pub about: About,
+}
+
+#[derive(Default)]
+pub struct About {
+    pub rows: Vec<Row>,
+    pub blocks: Vec<Block>,
 }
 
 #[derive(Clone, Copy)]
@@ -301,26 +338,26 @@ impl Stage {
         self,
         admin: &User,
         who: &str,
-        message: &str,
+        message: Message,
         key: &PrivateKey,
         prompt: &mut Prompt,
         advance: Advance,
     ) -> Result<Outcome> {
-        let prepared = self.prepare(who, message, key)?;
+        let prepared = self.prepare(who, message.text, key)?;
         let base = self.base.clone();
         self.finish()?;
         let Some(prepared) = prepared else {
             return Ok(Outcome::Unchanged(base));
         };
-        prepared.show()?;
-        if let Advance::KeepEdits = advance {
-            println!("These are the edits in {DIR}: read them there in a git app.");
-        }
+        let mut blocks = vec![prepared.block(message.about.rows)?];
+        blocks.extend(message.about.blocks);
+        output::show(&blocks);
+        println!();
         if !prompt.confirm("Commit and push")? {
-            println!("Nothing changed.");
+            println!("{UNCHANGED}");
             return Ok(Outcome::Declined);
         }
-        prepared.publish(admin, advance).map(Outcome::Pushed)
+        prepared.publish(admin, advance)
     }
 
     pub fn finish(self) -> Result<()> {
@@ -329,12 +366,18 @@ impl Stage {
 }
 
 impl Prepared {
-    pub fn show(&self) -> Result<()> {
-        println!("{}:", self.message);
-        print_files(&Git::at(GIT_DIR), &self.base, &self.commit)
+    pub fn block(&self, about: Vec<Row>) -> Result<Block> {
+        let mut rows = vec![Row::new("commit", &self.message)];
+        rows.extend(about);
+        rows.extend(files(&Git::at(GIT_DIR), &self.base, &self.commit)?);
+        Ok(Block {
+            title: "To the fleet",
+            paint: Paint::Cyan,
+            rows,
+        })
     }
 
-    pub fn publish(self, admin: &User, advance: Advance) -> Result<String> {
+    pub fn publish(self, admin: &User, advance: Advance) -> Result<Outcome> {
         let git = Git::at(GIT_DIR);
         git.out(&["update-ref", STAGED, &self.commit])?;
         let bundle = tempfile::Builder::new().suffix(".bundle").tempfile()?;
@@ -348,20 +391,34 @@ impl Prepared {
             &format!("^{}", self.base),
         ])?;
         fs::set_permissions(bundle.path(), fs::Permissions::from_mode(0o644))?;
-        publish(admin, &self.base, &self.commit, bundle.path(), advance)?;
-        println!("Committed {} {}", short(&self.commit), self.message);
+        let pushed = publish(admin, &self.base, &self.commit, bundle.path(), advance)?;
         if let Some(refused) = sync::sync(admin, Remote::Skip)?.refused {
-            println!(
+            output::failed(format!(
                 "This machine refuses {}: {}",
                 short(&refused.commit),
                 refused.why
-            );
+            ));
         }
-        Ok(self.commit)
+        let Err(why) = pushed else {
+            return Ok(Outcome::Pushed(self.commit));
+        };
+        output::failed(format!(
+            "Committed {}, but couldn't push it: {}",
+            short(&self.commit),
+            style::clean_lines(&format!("{why:#}"))
+        ));
+        output::next([Next::new(format!("git -C {DIR} push"), "")]);
+        Ok(Outcome::Kept(self.commit))
     }
 }
 
-fn publish(admin: &User, base: &str, commit: &str, bundle: &Path, advance: Advance) -> Result<()> {
+fn publish(
+    admin: &User,
+    base: &str,
+    commit: &str,
+    bundle: &Path,
+    advance: Advance,
+) -> Result<Result<()>> {
     let git = |args: &[&str]| in_checkout(admin, args);
     let main = git(&["rev-parse", "--verify", "main"])?;
     if main.trim() != base {
@@ -372,8 +429,5 @@ fn publish(admin: &User, base: &str, commit: &str, bundle: &Path, advance: Advan
         Advance::Merge => move_main(admin, base, commit)?,
         Advance::KeepEdits => git(&["reset", "--quiet", commit]).map(drop)?,
     }
-    if let Err(e) = git(&["push", "--quiet", "origin", "main"]) {
-        println!("Couldn't push the fleet, so push it yourself: {e:#}");
-    }
-    Ok(())
+    Ok(git(&["push", "--quiet", "origin", "main"]).map(drop))
 }

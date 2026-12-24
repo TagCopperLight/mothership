@@ -50,11 +50,11 @@ fn a_fleet_with_recipes_gets_mothership_s_workflow() {
     let caddy = dir.join("types/server/services/caddy");
     fs::create_dir_all(&caddy).unwrap();
     fs::write(caddy.join(super::super::DOCKERFILE), "FROM caddy:2\n").unwrap();
-    assert_eq!(workflow(dir).unwrap().unwrap().detail, "missing");
+    assert_eq!(workflow(dir).unwrap().unwrap().verb(), "missing");
     let path = dir.join(WORKFLOW_PATH);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "name: old\n").unwrap();
-    assert_eq!(workflow(dir).unwrap().unwrap().detail, "outdated");
+    assert_eq!(workflow(dir).unwrap().unwrap().verb(), "outdated");
     fs::write(&path, WORKFLOW).unwrap();
     assert!(workflow(dir).unwrap().is_none());
 }

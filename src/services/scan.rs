@@ -115,14 +115,9 @@ pub fn scan(
     };
     for left in left.into_iter().filter(|p| !packaged(p)) {
         items.push(
-            Item::new(
-                Kind::Data,
-                Change::Added,
-                left.display().to_string(),
-                "no service",
-            )
-            .noting("no service of the fleet owns it")
-            .because("it holds what the machine produced: delete it yourself once done"),
+            Item::plain(Kind::Data, Change::Added, left.display().to_string())
+                .noting("no service of the fleet owns it")
+                .because("it holds what the machine produced: delete it yourself once done"),
         );
     }
     if let Some(docker) = docker {
@@ -329,19 +324,14 @@ fn edited(places: &Places, name: &str, entry: &Deployed) -> Result<Vec<Item>> {
         .into_iter()
         .map(|rel| {
             let path = dir.join(&rel);
-            Item::new(
-                Kind::Container,
-                Change::Edited,
-                path.display().to_string(),
-                "edited",
-            )
-            .noting(format!("a file of {name}"))
-            .showing(Preview::Contents(path))
-            .reverting(Action::Overwrite {
-                service: name.to_owned(),
-                file: rel,
-            })
-            .because("a service's files come from its folder in the fleet: edit them there")
+            Item::plain(Kind::Container, Change::Edited, path.display().to_string())
+                .noting(format!("a file of {name}"))
+                .showing(Preview::Contents(path))
+                .reverting(Action::Overwrite {
+                    service: name.to_owned(),
+                    file: rel,
+                })
+                .because("a service's files come from its folder in the fleet: edit them there")
         })
         .collect())
 }

@@ -1,7 +1,7 @@
 use crate::{
     fleet::{self, MANIFEST, Manifest, Pin},
     release,
-    util::{file, hash, http},
+    util::{file, hash, http, progress},
 };
 use anyhow::{Context, Result};
 use std::{env, fs, os::unix::process::CommandExt, path::Path, process::Command};
@@ -24,7 +24,7 @@ pub enum Outcome {
     Declined,
 }
 
-pub fn follow_fleet(approve: &mut dyn FnMut() -> Result<bool>) -> Result<Outcome> {
+pub fn follow_fleet(approve: &mut dyn FnMut(&str) -> Result<bool>) -> Result<Outcome> {
     let manifest = Manifest::read(Path::new(fleet::sync::CURRENT))?;
     let Some(pin) = manifest.pin() else {
         return Ok(Outcome::Current);
@@ -38,12 +38,13 @@ pub fn follow_fleet(approve: &mut dyn FnMut() -> Result<bool>) -> Result<Outcome
             Err(_) => Outcome::Current,
         });
     }
-    println!("The fleet runs mothership {}.", pin.version);
-    if !approve()? {
+    if !approve(pin.version)? {
         return Ok(Outcome::Declined);
     }
     let restart = running_installed()?;
+    let task = progress::start("mothership", format!("downloading {}", pin.version));
     file::write(Path::new(BINARY), &download(pin.version, wanted)?, 0o755)?;
+    task.done(format!("updated to {}", pin.version));
     if restart {
         let error = Command::new(BINARY)
             .args(env::args_os().skip(1))

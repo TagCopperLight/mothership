@@ -15,23 +15,31 @@ it. Nothing the fleet lists creates `mine`.
 
 ```console
 $ printf 'a\np\ny\n' | sudo mothership review
-[1/2] Account
-    + group lambda  joined
-  a  add         add it to `groups` in user.toml
-  r  revert      leave
-  i ignore · p pass · q quit
-  › a
-[2/2] Account
-    + group mine  joined
-  r  revert      leave
+1 of 2
+
+  account    + group lambda
+
+  a add      add it to `groups` in user.toml
+  r revert   leave
+  i ignore   p pass     q quit
+› a
+
+2 of 2
+
+  account    + group mine
+
   can't add: no package the fleet lists creates this group
-  i ignore · p pass · q quit
-  › p
-1 added, 1 passed
-Review on machine: 1 added:
-  M types/server/users/me/user.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+  r revert   leave
+  i ignore   p pass     q quit
+› p
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ types/server/users/me/user.toml
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+→ sudo mothership review   1 to settle
 $ grep groups /var/lib/mothership/fleet/types/server/users/me/user.toml
 groups = ["sudo", "lambda"]
 ```

@@ -2,6 +2,8 @@ use crate::{
     fleet::checkout,
     system::user::User,
     util::cmd::{self, As},
+    util::output::{self, Next},
+    util::style,
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -152,7 +154,7 @@ pub fn add(admin: &User, keys: &[Key]) -> Result<()> {
                         let endpoint = kind.endpoint(repo);
                         args.push(&endpoint);
                         match gh(admin, &args) {
-                            Ok(()) => ok.push(format!("GitHub has {} now.", key.title)),
+                            Ok(()) => ok.push(key.title.clone()),
                             Err(e) => failed.push((key, format!("{e:#}"))),
                         }
                     }
@@ -166,21 +168,25 @@ pub fn add(admin: &User, keys: &[Key]) -> Result<()> {
             .collect()
     });
     let mut failed = Vec::new();
+    let mut added = Vec::new();
     for (ok, errs) in results {
-        for line in ok {
-            println!("{line}");
-        }
+        added.extend(ok);
         failed.extend(errs);
     }
+    if !added.is_empty() {
+        output::done(format!("Added {} to GitHub", style::list(&added)));
+    }
     if !failed.is_empty() {
-        println!(
-            "{}'s gh couldn't add these keys to GitHub, so add them at {KEYS_PAGE}:",
-            admin.name
-        );
+        output::failed(format!(
+            "{}'s gh couldn't add {} to GitHub",
+            admin.name,
+            style::count(failed.len(), "key")
+        ));
         for (key, why) in failed {
             println!("  {}, {}: {}", key.title, key.kind.shown(), key.public);
             println!("    {}", why.replace('\n', "\n    "));
         }
+        output::next([Next::new(KEYS_PAGE, "add them there")]);
     }
     Ok(())
 }
@@ -189,13 +195,14 @@ pub fn remove(admin: &User, host: &str) -> Result<()> {
     let Some(repo) = fleet_repo(admin)? else {
         return Ok(());
     };
-    let outputs: Vec<Vec<String>> = std::thread::scope(|s| {
+    type Removal = (Vec<String>, Option<String>);
+    let outputs: Vec<Removal> = std::thread::scope(|s| {
         let handles: Vec<_> = ALL
             .into_iter()
             .map(|kind| {
                 let repo = repo.as_str();
                 s.spawn(move || {
-                    let mut lines = Vec::new();
+                    let mut removed = Vec::new();
                     let dropped = listed(admin, kind, repo).and_then(|known| {
                         for (id, title) in retired(host, kind, &known) {
                             gh(
@@ -206,23 +213,22 @@ pub fn remove(admin: &User, host: &str) -> Result<()> {
                                     &format!("{}/{id}", kind.endpoint(repo)),
                                 ],
                             )?;
-                            lines.push(format!("GitHub drops {title} now."));
+                            removed.push(title);
                         }
                         Ok(())
                     });
-                    if let Err(e) = dropped {
+                    let failed = dropped.err().map(|e| {
                         let named = match kind {
                             Use::Login | Use::Deploy => format!("named {}", title(host, "…")),
                             Use::Signing => format!("named {host}"),
                         };
-                        lines.push(format!(
-                            "{}'s gh couldn't remove the {} keys {named} from GitHub, so remove them at \
-                             {KEYS_PAGE}: {e:#}",
+                        format!(
+                            "{}'s gh couldn't remove the {} keys {named} from GitHub: {e:#}",
                             admin.name,
                             kind.shown()
-                        ));
-                    }
-                    lines
+                        )
+                    });
+                    (removed, failed)
                 })
             })
             .collect();
@@ -231,10 +237,17 @@ pub fn remove(admin: &User, host: &str) -> Result<()> {
             .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
             .collect()
     });
-    for lines in outputs {
-        for line in lines {
-            println!("{line}");
-        }
+    let (removed, failed): (Vec<_>, Vec<_>) = outputs.into_iter().unzip();
+    let removed = removed.concat();
+    let failed: Vec<String> = failed.into_iter().flatten().collect();
+    if !removed.is_empty() {
+        output::done(format!("Removed {} from GitHub", style::list(&removed)));
+    }
+    for why in &failed {
+        output::failed(why);
+    }
+    if !failed.is_empty() {
+        output::next([Next::new(KEYS_PAGE, "remove them there")]);
     }
     Ok(())
 }

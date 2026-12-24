@@ -45,22 +45,20 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         .iter()
         .filter(|p| p.explicit && !covered.contains(p.name.as_str()))
         .map(|p| {
-            Item::new(Kind::Package, Change::Added, &p.name, "installed")
+            Item::plain(Kind::Package, Change::Added, &p.name)
                 .noting(&p.description)
                 .with(Add::ListPackage(p.name.clone()))
                 .reverting(Machine::Uninstall(p.name.clone()))
         })
         .collect();
     items.extend(missing.into_iter().map(|name| {
-        let item = |detail| {
-            Item::new(Kind::Package, Change::Removed, name, detail)
-                .with(Add::UnlistPackage(name.clone()))
+        let item = match installed_here.contains(name) {
+            true => Item::plain(Kind::Package, Change::Removed, name)
+                .reverting(Machine::Install(name.clone())),
+            false => Item::new(Kind::Package, Change::Removed, name, "not installed")
+                .noting("built elsewhere, nothing installs it"),
         };
-        if installed_here.contains(name) {
-            item("uninstalled").reverting(Machine::Install(name.clone()))
-        } else {
-            item("not installed").noting("built elsewhere, nothing installs it")
-        }
+        item.with(Add::UnlistPackage(name.clone()))
     }));
     Ok(items)
 }

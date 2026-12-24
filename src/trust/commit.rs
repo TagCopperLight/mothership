@@ -2,9 +2,12 @@ use super::sign;
 use crate::{
     fleet::{
         Fleet, checkout,
-        stage::{self, Advance, Outcome},
+        stage::{self, About, Advance, Message, Outcome},
     },
-    util::prompt::Prompt,
+    util::{
+        output::{self, Row},
+        prompt::Prompt,
+    },
 };
 use anyhow::Result;
 
@@ -17,16 +20,31 @@ pub fn run(message: &str) -> Result<()> {
     stage.take_checkout(&admin)?;
     let key = sign::require_machine_key()?;
     let who = checkout::author(&admin)?;
-    let outcome = stage.commit(&admin, &who, message, &key, &mut prompt, Advance::KeepEdits)?;
+    let about = About {
+        rows: vec![Row::new("edits", format!("in {}", checkout::DIR))],
+        ..About::default()
+    };
+    let outcome = stage.commit(
+        &admin,
+        &who,
+        Message {
+            text: message,
+            about,
+        },
+        &key,
+        &mut prompt,
+        Advance::KeepEdits,
+    )?;
     if let Outcome::Unchanged(_) = outcome {
-        println!("Nothing to commit.");
+        output::done("Nothing to commit");
     }
+    outcome.say();
     Ok(())
 }
 
 pub fn edit_fleet(
     message: &str,
-    command: impl FnOnce(&Fleet, &mut Prompt) -> Result<()>,
+    command: impl FnOnce(&Fleet, &mut Prompt) -> Result<About>,
 ) -> Result<Outcome> {
     let key = sign::require_machine_key()?;
     let mut prompt = Prompt::new();
@@ -34,12 +52,15 @@ pub fn edit_fleet(
         return Ok(Outcome::Declined);
     };
     let fleet = Fleet::load_at(&stage.dir)?;
-    command(&fleet, &mut prompt)?;
+    let about = command(&fleet, &mut prompt)?;
     let who = checkout::author(fleet.admin())?;
     stage.commit(
         fleet.admin(),
         &who,
-        message,
+        Message {
+            text: message,
+            about,
+        },
         &key,
         &mut prompt,
         Advance::Merge,

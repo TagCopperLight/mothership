@@ -22,7 +22,7 @@ would refuse the commit it signs.
 
 ```console
 $ echo r | sudo mothership install --admin me --fleet /home/me/signed.git --type workstation --hostname box 2>&1 | tail -1
-Error: the fleet names no recovery key, and machines would refuse a key made now: type the code `sudo mothership trust` prints on a machine that signs
+✗ the fleet names no recovery key, and machines would refuse a key made now: type the code `sudo mothership trust` prints on a machine that signs
 $ sudo rm -r /var/lib/mothership /etc/mothership
 ```
 
@@ -32,21 +32,37 @@ so install makes one, and names it in the commit that trusts the machine, signed
 ```console
 $ printf 'n\ny\n\ny\n' |
 > sudo mothership install --admin me --fleet /home/me/fleet.git --type workstation --hostname box &> ~/out
-$ sed -n '/^No machine/,/^Committed/p' ~/out
+$ sed -n '/^No machine/,/^✓ Pushed/p' ~/out
 No machine signs for the fleet yet, so the recovery key lets this one in.
-The fleet has no recovery key yet:
-n make a new one · t type the one you have › n
-The recovery key opens every secret, signs any change, and nothing else keeps it. Write it on paper and in your password manager:
-  AGE-SECRET-KEY-[0-9A-Z]+ (re)
-The fleet's newest commits:
-  [0-9a-f]{12} Me: A new fleet  \(the fleet's first commit\) (re)
-Trust the fleet as it is [y/N]? y
-...
-Trust box as workstation:
-  A machines/box.toml
-  M mothership.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust box as workstation (re)
+The fleet has no recovery key yet
+  n new    make a new one
+  t type   type the one you have
+› n
+
+Write this key on paper and in your password manager: it opens every
+secret and signs any change, and nothing else keeps it.
+
+  AGE-SECRET-KEY-1[A-Z0-9]+ (re)
+
+The fleet's newest commits
+  commit     [0-9a-f]{12} Me: A new fleet  \(the fleet's first commit\) (re)
+
+Trust the fleet as it is? [y/N] y
+What may box sign?
+  Enter types/workstation
+  *     everything
+  or folders, separated by spaces
+›
+
+To the fleet
+  commit     Trust box as workstation
+  signs      types/workstation
+  ssh        me
+  files      + machines/box.toml
+             ~ mothership.toml
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 ```
 
 The fleet's copy on the machine has nothing left to commit, and the pushed fleet names the key.

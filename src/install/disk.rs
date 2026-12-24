@@ -2,6 +2,7 @@ use super::answers::Flags;
 use crate::{
     util::cmd::{self, As},
     util::file,
+    util::output,
     util::prompt::{Choice, Prompt},
 };
 use anyhow::{Context, Result, bail};
@@ -287,15 +288,15 @@ pub fn prepare(disk: &Disk, prompt: &mut Prompt) -> Result<()> {
         .with_context(|| format!("{path} names no device"))?
         .to_string_lossy()
         .into_owned();
-    if prompt.line(&format!("Type {name} to go on:"))? != name {
+    if prompt.line(&format!("Type {name} to go on"))? != name {
         bail!("install stopped, and nothing on the disk changed");
     }
     let passphrase = loop {
-        let first = prompt.hidden("Disk passphrase:")?;
-        if prompt.hidden("Again:")? == first {
+        let first = prompt.hidden("Disk passphrase")?;
+        if prompt.hidden("Again")? == first {
             break first;
         }
-        println!("They differ.");
+        output::failed("They differ");
     };
     let (root, mounts) = match plan {
         Plan::Wipe => wipe(path)?,

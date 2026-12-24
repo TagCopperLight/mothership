@@ -38,12 +38,8 @@ pub fn scan(fleet: &Fleet, ships: &Ships) -> Result<Vec<Item>> {
             let subject = path.display().to_string();
             let item = match hash::sha256_file(&path)? {
                 Some(actual) if actual == wanted.sha256 => continue,
-                Some(_) => {
-                    Item::new(Kind::Binary, Change::Edited, subject, "edited").because(HANDMADE)
-                }
-                None => {
-                    Item::new(Kind::Binary, Change::Removed, subject, "deleted").because(DELETED)
-                }
+                Some(_) => Item::plain(Kind::Binary, Change::Edited, subject).because(HANDMADE),
+                None => Item::plain(Kind::Binary, Change::Removed, subject).because(DELETED),
             };
             items.push(item.reverting(Machine::Binary(Binary::Write(path))));
         }
@@ -58,7 +54,7 @@ pub fn scan(fleet: &Fleet, ships: &Ships) -> Result<Vec<Item>> {
         }
         let subject = path.display().to_string();
         items.push(
-            Item::new(Kind::Binary, Change::Added, subject, "not in the fleet")
+            Item::plain(Kind::Binary, Change::Added, subject)
                 .because(HANDMADE)
                 .reverting(Machine::Binary(Binary::Delete(path))),
         );

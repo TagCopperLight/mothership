@@ -7,6 +7,7 @@ use crate::{
     system::systemd::{self, Shown},
     util::file,
     util::log::{self, Level},
+    util::style,
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -60,7 +61,13 @@ pub struct Units<'a> {
     pub pause: &'a dyn Fn(Duration),
 }
 
-pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<Vec<String>> {
+pub struct Ran {
+    pub restarted: Vec<String>,
+    pub said: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<Ran> {
     let units = Units {
         show: &|scope, units| match scope {
             Scope::System => systemd::show(units),
@@ -114,6 +121,11 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<Vec<String>> {
         )
     };
     let swapped = swap_to_disk(releases, &services, changes, &download, &units, &mut state)?;
+    let mut ran = Ran {
+        restarted: swapped.restarted,
+        said: Vec::new(),
+        failed: Vec::new(),
+    };
     for name in swapped.releases {
         let version = &releases[name].version;
         let failure = swapped.failure.as_deref();
@@ -121,10 +133,18 @@ pub fn run(fleet: &Fleet, changes: &[&Change]) -> Result<Vec<String>> {
         if failure.is_none() {
             state.installed(name, version);
         }
-        log::topic(level, &format!("programs/{name}"), &text);
+        log::journal(level, &format!("programs/{name}"), &text);
+        ran.said.push(format!("{name}: {}", style::lower(&text)));
+        if failure.is_some() {
+            ran.failed.push(name.to_owned());
+        }
     }
     state.save()?;
-    Ok(swapped.restarted)
+    if !ran.restarted.is_empty() {
+        ran.said
+            .push(format!("restarted {}", style::list(&ran.restarted)));
+    }
+    Ok(ran)
 }
 
 fn said(previous: Option<&str>, version: &str, failure: Option<&str>) -> (Level, String) {
@@ -240,7 +260,6 @@ pub fn swap_to_disk<'a>(
         .flat_map(|(scope, group)| group.iter().map(|shown| scope.label(&shown.unit)))
         .collect();
     let outcome = restart_all(units, &running).and_then(|()| {
-        println!("Restarted {}", labels.join(", "));
         swapped.restarted = labels;
         watch(units, &running)
     });

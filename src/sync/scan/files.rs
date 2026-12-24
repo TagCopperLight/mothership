@@ -104,16 +104,20 @@ pub fn scan(fleet: &Fleet, member: &Member, chezmoi: &Chezmoi) -> Result<Vec<Ite
                 storage: Storage::Clear,
             }
         };
-        let item = Item::new(Kind::File, change, user.tilde(&path), detail)
-            .with(add)
-            .reverting(User::ApplyFile {
-                path: path.clone(),
-                edited,
-            })
-            .showing(Preview::Chezmoi {
-                path: path.clone(),
-                root: Box::new(root.clone()),
-            });
+        let subject = user.tilde(&path);
+        let item = match detail {
+            Some(detail) => Item::new(Kind::File, change, subject, detail),
+            None => Item::plain(Kind::File, change, subject),
+        }
+        .with(add)
+        .reverting(User::ApplyFile {
+            path: path.clone(),
+            edited,
+        })
+        .showing(Preview::Chezmoi {
+            path: path.clone(),
+            root: Box::new(root.clone()),
+        });
         let item = if encrypted.contains(&path) {
             item.secret(Secret::Fleet)
         } else {
@@ -179,7 +183,7 @@ fn deleted_folder(
     let secret = files.iter().any(|(_, file)| file.secret == Secret::Fleet);
     let count = style::count(files.len(), "file");
     let children = files.into_iter().map(|(_, file)| file).collect();
-    let item = Item::new(Kind::File, Change::Removed, user.tilde(dir), "deleted")
+    let item = Item::plain(Kind::File, Change::Removed, user.tilde(dir))
         .noting(count)
         .with(Add::Forget(dir.to_path_buf()))
         .reverting(User::ApplyFile {
@@ -204,14 +208,14 @@ fn status_line(line: &[u8]) -> Option<(u8, u8, &Path)> {
     }
 }
 
-fn chezmoi_status(code: u8, edited: bool) -> (Change, &'static str) {
+fn chezmoi_status(code: u8, edited: bool) -> (Change, Option<&'static str>) {
     match (code, edited) {
-        (b'A', true) => (Change::Added, "created"),
-        (b'D', true) => (Change::Removed, "deleted"),
-        (_, true) => (Change::Edited, "edited"),
-        (b'A', false) => (Change::Removed, "missing"),
-        (b'D', false) => (Change::Added, "dropped by the fleet"),
-        (_, false) => (Change::Edited, "changed in the fleet"),
+        (b'A', true) => (Change::Added, Some("created")),
+        (b'D', true) => (Change::Removed, None),
+        (_, true) => (Change::Edited, None),
+        (b'A', false) => (Change::Removed, Some("missing")),
+        (b'D', false) => (Change::Added, Some("dropped by the fleet")),
+        (_, false) => (Change::Edited, Some("changed in the fleet")),
     }
 }
 

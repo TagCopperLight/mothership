@@ -3,6 +3,7 @@ use crate::{
     sync::kind::Kind,
     sync::preview::{Preview, Seen},
     sync::revert::{Revert, User as UserRevert},
+    util::output::Mark,
     util::style::Paint,
 };
 use serde::Serialize;
@@ -77,7 +78,7 @@ pub struct Item {
     pub section: Section,
     pub member: Option<usize>,
     pub subject: String,
-    pub detail: String,
+    pub detail: Option<String>,
     pub note: String,
     pub secret: Secret,
     pub add: Adding,
@@ -96,6 +97,13 @@ impl Item {
         subject: impl Into<String>,
         detail: impl Into<String>,
     ) -> Self {
+        Item {
+            detail: Some(detail.into()),
+            ..Item::plain(kind, change, subject)
+        }
+    }
+
+    pub fn plain(kind: Kind, change: Change, subject: impl Into<String>) -> Self {
         let section = match change {
             Change::Unreadable => Section::Attention,
             Change::Added | Change::Edited | Change::Removed => Section::Machine,
@@ -106,7 +114,7 @@ impl Item {
             section,
             member: None,
             subject: subject.into(),
-            detail: detail.into(),
+            detail: None,
             note: String::new(),
             secret: Secret::No,
             add: Adding::Never,
@@ -192,17 +200,24 @@ impl Item {
         self
     }
 
-    pub fn sign(&self) -> (&'static str, Paint) {
-        let change = match (self.section, self.change) {
-            (Section::Fleet, Change::Added) => Change::Removed,
-            (Section::Fleet, Change::Removed) => Change::Added,
-            (_, change) => change,
-        };
-        match change {
-            Change::Unreadable => ("?", Paint::Dim),
-            Change::Added => ("+", Paint::Green),
-            Change::Edited => ("~", Paint::Yellow),
-            Change::Removed => ("-", Paint::Red),
+    pub fn mark(&self) -> Mark {
+        match self.section {
+            Section::Fleet => self.undone(),
+            Section::Attention | Section::Machine => match self.change {
+                Change::Unreadable => Mark::Unreadable,
+                Change::Added => Mark::Gained,
+                Change::Edited => Mark::Changed,
+                Change::Removed => Mark::Lost,
+            },
+        }
+    }
+
+    pub fn undone(&self) -> Mark {
+        match self.change {
+            Change::Unreadable => Mark::Unreadable,
+            Change::Added => Mark::Lost,
+            Change::Edited => Mark::Changed,
+            Change::Removed => Mark::Gained,
         }
     }
 
@@ -222,8 +237,42 @@ impl Item {
             }
             .into(),
             (Some(revert), Section::Fleet) => revert.describe(),
+            _ => self.detail(),
+        }
+    }
+
+    fn detail(&self) -> String {
+        match &self.detail {
+            Some(detail) => detail.clone(),
+            None => word(self.kind, self.change).to_owned(),
+        }
+    }
+
+    pub fn beyond_sign(&self) -> Option<String> {
+        match (&self.revert, self.section) {
+            (Some(revert), Section::Fleet) => (!revert.fits_a_sign()).then(|| revert.describe()),
             _ => self.detail.clone(),
         }
+    }
+}
+
+fn word(kind: Kind, change: Change) -> &'static str {
+    match (kind, change) {
+        (_, Change::Unreadable) => "unreadable",
+        (Kind::Package | Kind::Tool, Change::Added) => "installed",
+        (Kind::Package | Kind::Tool, Change::Removed) => "uninstalled",
+        (Kind::Service | Kind::UserService, Change::Added) => "enabled",
+        (Kind::Service | Kind::UserService, Change::Removed) => "disabled",
+        (Kind::Account, Change::Added) => "joined",
+        (Kind::Account, Change::Removed) => "left",
+        (Kind::Dconf, Change::Added) => "set",
+        (Kind::Dconf, Change::Edited) => "changed",
+        (Kind::Dconf, Change::Removed) => "not set",
+        (Kind::Binary | Kind::User, Change::Added) => "not in the fleet",
+        (Kind::Data, Change::Added) => "no service",
+        (_, Change::Added) => "new",
+        (_, Change::Edited) => "edited",
+        (_, Change::Removed) => "deleted",
     }
 }
 
