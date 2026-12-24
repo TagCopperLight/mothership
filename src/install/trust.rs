@@ -154,6 +154,7 @@ fn author(fleet: &Fleet, prompt: &mut Prompt) -> Result<String> {
     }
     let name = prompt.line("Your name, for the fleet's commits")?;
     let email = prompt.line("Your email, for the fleet's commits")?;
+    println!();
     Ok(format!("{name} <{email}>"))
 }
 
