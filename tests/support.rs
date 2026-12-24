@@ -5,6 +5,11 @@ use crate::{
 };
 use std::{fs, path::Path, process::Command};
 
+pub const PLAIN: crate::util::style::Style = crate::util::style::Style {
+    terminal: false,
+    color: false,
+};
+
 pub fn current_user() -> User {
     user::by_uid(unsafe { libc::geteuid() }).unwrap()
 }

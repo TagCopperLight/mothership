@@ -5,7 +5,7 @@ use super::{
     port, registry,
     state::State,
 };
-use crate::{fleet::Fleet, util::http::Curl, util::style};
+use crate::{fleet::Fleet, util::http::Curl, util::progress};
 use anyhow::{Result, bail};
 use std::{thread, time::Duration};
 
@@ -50,7 +50,7 @@ fn one(engine: &dyn Engine, places: &Places, name: &str, facing: Option<&str>) -
         Binding::Stale(config) => Some(config),
     };
     deploy::join_links(engine, places, name)?;
-    style::step(&format!("Starting {name}"));
+    progress::now(&format!("starting {name}"));
     match stale {
         None => engine.start(name),
         Some(config) => {
@@ -97,7 +97,7 @@ fn waiting(
                 println!("Left {name} alone: the fleet changed since apply, so apply starts it");
                 return Ok(());
             }
-            deploy::record(engine, places, &wanted, state, &mut unconfirmed)
+            deploy::record(engine, places, &wanted, state, &mut unconfirmed).map(drop)
         };
         if let Err(e) = one() {
             failed.push(format!("{name} didn't start: {e:#}"));

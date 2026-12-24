@@ -1,4 +1,7 @@
-use crate::{system::user::User, util::style};
+use crate::{
+    system::user::User,
+    util::{progress, style},
+};
 use anyhow::{Context, Result, bail};
 use std::{
     ffi::OsStr,
@@ -160,7 +163,7 @@ fn capture<S: AsRef<OsStr>>(
         bail!(
             "{program} {} failed: {}",
             shown(args),
-            style::clean(String::from_utf8_lossy(&err).trim())
+            style::clean_lines(String::from_utf8_lossy(&err).trim())
         );
     }
     if let Some(written) = written {
@@ -188,6 +191,7 @@ pub fn root<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<()> {
 
 pub fn with_input<S: AsRef<OsStr>>(who: As, program: &str, args: &[S], input: &[u8]) -> Result<()> {
     let mut cmd = who.command(program, args);
+    hide(&mut cmd);
     cmd.stdin(Stdio::piped());
     let mut child = spawn(cmd, program)?;
     let stdin = child.stdin.take().expect("stdin is piped");
@@ -218,12 +222,22 @@ pub fn status<S: AsRef<OsStr>>(command: Command, program: &str, args: &[S]) -> R
     show(command, program, args, None)
 }
 
+fn hide(command: &mut Command) {
+    if progress::hides_output() {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    }
+}
+
 fn show<S: AsRef<OsStr>>(
-    command: Command,
+    mut command: Command,
     program: &str,
     args: &[S],
     limit: Option<Duration>,
 ) -> Result<()> {
+    hide(&mut command);
     let child = spawn(command, program)?;
     let (status, ..) = finish(child, limit, Sink::Show)?;
     if !status.success() {
@@ -439,6 +453,11 @@ fn show_lines(pending: &mut Vec<u8>, to_err: bool, all: bool) {
         },
     };
     if end == 0 {
+        return;
+    }
+    if progress::hides_output() {
+        progress::heard(&String::from_utf8_lossy(&pending[..end]));
+        pending.drain(..end);
         return;
     }
     let text: String = String::from_utf8_lossy(&pending[..end])

@@ -13,7 +13,7 @@ use crate::{
         git::{GIT_DIR, Git, short},
         homes::{self, Home, Reader},
         machines::{self, Entry, Machines, probe_name, same_key},
-        stage::{Outcome, STAGING},
+        stage::{About, Outcome, STAGING},
         sync::CHECKED,
     },
     home::chezmoi,
@@ -26,8 +26,9 @@ use crate::{
     system::host,
     system::user::User,
     util::file,
-    util::prompt::Prompt,
-    util::style,
+    util::output::{self, Block, Row},
+    util::prompt::{self, MenuLine, Prompt},
+    util::style::{self, Paint, Style},
     util::walk,
 };
 use age::x25519;
@@ -251,16 +252,31 @@ pub fn trust(host: &str, type_name: &str, options: Vec<String>, keys: &[String])
     let message = format!("Trust {host} as {type_name}");
     let mut uploads = Vec::new();
     let outcome = commit::edit_fleet(&message, |fleet, prompt| {
-        uploads = trust_host(fleet, fleet.keys(), host, &machine, keys, prompt)?;
-        Ok(())
+        let trusted = trust_host(fleet, fleet.keys(), host, &machine, keys, prompt)?;
+        uploads = trusted.uploads;
+        Ok(trusted.about)
     })?;
     let code = match outcome {
         Outcome::Declined => return Ok(()),
-        Outcome::Unchanged(commit) | Outcome::Pushed(commit) => commit,
+        Outcome::Pushed(commit) => {
+            output::done("Pushed");
+            commit
+        }
+        Outcome::Unchanged(commit) | Outcome::Kept(commit) => commit,
     };
     github::add(&checkout::admin()?, &uploads)?;
-    println!("On {host}, type this code: {}", short(&code));
+    let style = Style::stdout();
+    println!(
+        "{} On {host}, type the code {}",
+        style.next(),
+        style.paint(short(&code), &[Paint::Bold])
+    );
     Ok(())
+}
+
+pub struct Trusted {
+    pub uploads: Vec<github::Key>,
+    pub about: About,
 }
 
 pub fn trust_host(
@@ -270,7 +286,7 @@ pub fn trust_host(
     machine: &Machine,
     entries: &[String],
     prompt: &mut Prompt,
-) -> Result<Vec<github::Key>> {
+) -> Result<Trusted> {
     let file = machines::path(Path::new(""), host);
     let mut entry = match fleet.machines.get(host) {
         Some(known)
@@ -287,7 +303,8 @@ pub fn trust_host(
         None => Entry::new(&machine.device_type, &machine.options),
     };
     let mut uploads = Vec::new();
-    let mut done = Vec::new();
+    let mut rows = Vec::new();
+    let mut logins = Vec::new();
     for pair in entries {
         let (name, key) = pair
             .split_once('=')
@@ -298,9 +315,9 @@ pub fn trust_host(
                 if set(&mut entry.keys.probe, ssh::normalize(key)?, || {
                     lists("probe key")
                 })? {
-                    done.push(format!(
-                        "{} changes the versions of the fleet's images now.",
-                        probe_name(host)
+                    rows.push(Row::new(
+                        "probe",
+                        "changes the versions of the fleet's images",
                     ));
                 }
             }
@@ -314,8 +331,9 @@ pub fn trust_host(
                 if set(&mut entry.keys.signing, public.clone(), || {
                     lists("signing key")
                 })? {
-                    entry.signs = Some(ask_reach(fleet, host, &machine.device_type, prompt)?);
-                    done.push(format!("{host} signs for the fleet now."));
+                    let signs = ask_reach(fleet, host, &machine.device_type, prompt)?;
+                    rows.push(Row::new("signs", signs.to_string()));
+                    entry.signs = Some(signs);
                 }
                 uploads.push(github::Key {
                     title: host.to_owned(),
@@ -338,10 +356,7 @@ pub fn trust_host(
                 if set(slot, public.clone(), || {
                     lists(&format!("SSH key of {user}"))
                 })? {
-                    done.push(format!(
-                        "{}/{user} on {host} has an SSH key in the fleet now.",
-                        machine.device_type
-                    ));
+                    logins.push(user);
                 }
                 uploads.push(github::Key {
                     title: github::title(host, user),
@@ -365,13 +380,35 @@ pub fn trust_host(
     let changed = changed_readers(fleet, &after)?;
     let counts = reseal(fleet, keys, &after, &changed, &mut Readers::new(prompt))?;
     after.write(&fleet.dir, host)?;
-    for (reader, count) in changed.iter().zip(counts) {
-        println!("{host} opens the {count} secrets of {reader} now.");
+    let own = format!("{}/", machine.device_type);
+    let opens = changed
+        .iter()
+        .zip(counts)
+        .filter(|(_, count)| *count > 0)
+        .map(|(reader, count)| {
+            let reader = reader.to_string();
+            (
+                count,
+                reader.strip_prefix(&own).unwrap_or(&reader).to_owned(),
+            )
+        })
+        .enumerate()
+        .map(|(i, (count, reader))| match i {
+            0 => format!("{} of {reader}", style::count(count, "secret")),
+            _ => format!("{count} of {reader}"),
+        });
+    let opens: Vec<String> = opens.collect();
+    if !opens.is_empty() {
+        rows.push(Row::new("opens", style::list(&opens)));
     }
-    for line in done {
-        println!("{line}");
+    if !logins.is_empty() {
+        rows.push(Row::new("ssh", style::list(&logins)));
     }
-    Ok(uploads)
+    let about = About {
+        rows,
+        ..About::default()
+    };
+    Ok(Trusted { uploads, about })
 }
 
 fn set(slot: &mut Option<String>, key: String, taken: impl Fn() -> String) -> Result<bool> {
@@ -398,19 +435,27 @@ fn ask_reach(
     prompt: &mut Prompt,
 ) -> Result<sign::Reach> {
     let own = format!("{}/{type_name}", fleet::TYPES);
-    let question = format!(
-        "{host} may change: Enter for {own}, * for everything, or folders separated by spaces ›"
-    );
+    println!("What may {host} sign?");
+    let lines = [
+        MenuLine::new("Enter", &own, ""),
+        MenuLine::new("*", "everything", ""),
+    ];
+    prompt::show_menu(&lines, &[]);
+    let folders = Style::stdout().paint("or folders, separated by spaces", &[Paint::Dim]);
+    println!("  {folders}");
     loop {
-        let answer = prompt.line_or_empty(&question)?;
+        let answer = prompt.line_or_empty("")?;
         let words: Vec<&str> = match answer.as_str() {
             "" => vec![own.as_str()],
             "*" => Vec::new(),
             folders => folders.split_whitespace().collect(),
         };
         match reach(fleet, &words) {
-            Ok(reach) => return Ok(reach),
-            Err(e) => println!("  {e:#}"),
+            Ok(reach) => {
+                println!();
+                return Ok(reach);
+            }
+            Err(e) => output::failed(format!("{e:#}")),
         }
     }
 }
@@ -444,38 +489,48 @@ pub fn retire(host: &str) -> Result<()> {
     })?;
     match outcome {
         Outcome::Declined => Ok(()),
-        Outcome::Unchanged(_) | Outcome::Pushed(_) => github::remove(&checkout::admin()?, host),
+        Outcome::Unchanged(_) | Outcome::Kept(_) | Outcome::Pushed(_) => {
+            outcome.say();
+            github::remove(&checkout::admin()?, host)
+        }
     }
 }
 
-fn retire_host(fleet: &Fleet, host: &str) -> Result<()> {
+fn retire_host(fleet: &Fleet, host: &str) -> Result<About> {
     let mut after = fleet.machines.clone();
     let entry = after
         .remove(host)
         .with_context(|| format!("the fleet has no machine {host}"))?;
     let changed = changed_readers(fleet, &after)?;
     after.write(&fleet.dir, host)?;
+    let mut about = About::default();
     for (name, key) in [
         (host.to_owned(), &entry.keys.signing),
         (probe_name(host), &entry.keys.probe),
     ] {
         if key.is_some() {
-            println!("{name} signs nothing now.");
+            about.rows.push(Row::new(
+                "signs",
+                format!("{name} signs nothing from now on"),
+            ));
         }
     }
-    let index = homes::SharedIndex::load(&fleet.dir)?;
+    let mut readable = Vec::new();
     let cred_readers = credential_readers(&fleet.dir)?;
     for reader in &changed {
-        let secrets = secrets_of(fleet, reader, &index, &cred_readers)?;
-        if secrets.is_empty() {
-            continue;
-        }
-        println!("{host} can still open these secrets of {reader}, so change them:");
-        for secret in &secrets {
-            println!("  {}", secret.shown);
-        }
+        let secrets = secrets_of(fleet, reader, &cred_readers)?;
+        let rows = secrets
+            .iter()
+            .map(|secret| Row::new(reader.to_string(), &secret.shown));
+        readable.extend(rows);
     }
-    fleet::check_logins(&fleet.dir).with_context(|| format!("{host} stays"))
+    about.blocks.push(Block {
+        title: "Change these secrets, since the machine can still open them",
+        paint: Paint::Yellow,
+        rows: readable,
+    });
+    fleet::check_logins(&fleet.dir).with_context(|| format!("{host} stays"))?;
+    Ok(about)
 }
 
 pub fn reseal_everything(fleet: &Fleet, keys: &Keys, prompt: &mut Prompt) -> Result<()> {
@@ -513,9 +568,8 @@ fn reader(fleet: &Fleet, text: &str) -> Result<Reader> {
 }
 
 pub fn guards_secrets(fleet: &Fleet, text: &str) -> Result<bool> {
-    let index = homes::SharedIndex::load(&fleet.dir)?;
     let cred_readers = credential_readers(&fleet.dir)?;
-    Ok(!secrets_of(fleet, &reader(fleet, text)?, &index, &cred_readers)?.is_empty())
+    Ok(!secrets_of(fleet, &reader(fleet, text)?, &cred_readers)?.is_empty())
 }
 
 pub struct Readers<'p> {
@@ -681,7 +735,7 @@ fn reseal(
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
     let mut counts = Vec::with_capacity(readers.len());
     for reader in readers {
-        let found = secrets_of(fleet, reader, &index, &cred_readers)?;
+        let found = secrets_of(fleet, reader, &cred_readers)?;
         counts.push(found.len());
         for secret in found {
             let file = match fs::symlink_metadata(&secret.path)?.is_symlink() {
@@ -696,12 +750,6 @@ fn reseal(
     if all.is_empty() {
         return Ok(counts);
     }
-    println!("Re-encrypting:");
-    let pairs: Vec<(String, String)> = all
-        .iter()
-        .map(|(_, secret)| (secret.shown.clone(), secret.readers.join(", ")))
-        .collect();
-    style::print_pairs(&pairs);
     let recovery = Some(fleet.named_recovery()?);
     let mut jobs = Vec::with_capacity(all.len());
     for (file, secret) in &all {
@@ -723,7 +771,6 @@ fn reseal(
 struct Secret {
     shown: String,
     path: PathBuf,
-    readers: Vec<String>,
 }
 
 fn credential_readers(fleet_dir: &Path) -> Result<HashMap<Host, Vec<Reader>>> {
@@ -752,28 +799,9 @@ fn owners_cached(
     index.owners(&fleet.dir, path)
 }
 
-fn secret(
-    fleet: &Fleet,
-    shown: String,
-    path: PathBuf,
-    index: &homes::SharedIndex,
-    cred_readers: &HashMap<Host, Vec<Reader>>,
-) -> Result<Secret> {
-    let readers = owners_cached(fleet, &path, index, cred_readers)?
-        .iter()
-        .map(Reader::to_string)
-        .collect();
-    Ok(Secret {
-        shown,
-        path,
-        readers,
-    })
-}
-
 fn secrets_of(
     fleet: &Fleet,
     reader: &Reader,
-    index: &homes::SharedIndex,
     cred_readers: &HashMap<Host, Vec<Reader>>,
 ) -> Result<Vec<Secret>> {
     let mut all = Vec::new();
@@ -783,31 +811,31 @@ fn secrets_of(
             for file in fleet::etc_files(&type_dir)? {
                 if !file.template && file.storage == Storage::Encrypted {
                     let shown = Path::new(file::ETC).join(&file.rel).display().to_string();
-                    all.push(secret(fleet, shown, file.source, index, cred_readers)?);
+                    all.push(Secret {
+                        shown,
+                        path: file.source,
+                    });
                 }
             }
             for path in fleet::etc_secrets(&type_dir)? {
                 let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
-                all.push(secret(fleet, shown, path, index, cred_readers)?);
+                all.push(Secret { shown, path });
             }
             for path in services::sealed(&type_dir)? {
                 let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
-                all.push(secret(fleet, shown, path, index, cred_readers)?);
+                all.push(Secret { shown, path });
             }
-            all.extend(credentials_of(fleet, reader, index, cred_readers)?);
+            all.extend(credentials_of(fleet, reader, cred_readers)?);
         }
-        Reader::Machine(_) => all.extend(credentials_of(fleet, reader, index, cred_readers)?),
+        Reader::Machine(_) => all.extend(credentials_of(fleet, reader, cred_readers)?),
         Reader::Home(home) => {
             let source = home.source(&fleet.dir);
             for rel in walk::files(&source)? {
                 if let Some(shown) = home_secret(&rel) {
-                    all.push(secret(
-                        fleet,
+                    all.push(Secret {
                         shown,
-                        source.join(&rel),
-                        index,
-                        cred_readers,
-                    )?);
+                        path: source.join(&rel),
+                    });
                 }
             }
         }
@@ -819,7 +847,6 @@ fn secrets_of(
 fn credentials_of(
     fleet: &Fleet,
     reader: &Reader,
-    index: &homes::SharedIndex,
     cred_readers: &HashMap<Host, Vec<Reader>>,
 ) -> Result<Vec<Secret>> {
     let mut all = Vec::new();
@@ -830,7 +857,7 @@ fn credentials_of(
             .is_some_and(|readers| readers.contains(reader))
         {
             let shown = path.strip_prefix(&fleet.dir)?.display().to_string();
-            all.push(secret(fleet, shown, path, index, cred_readers)?);
+            all.push(Secret { shown, path });
         }
     }
     Ok(all)

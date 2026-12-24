@@ -1,10 +1,13 @@
-use super::Report;
+use super::commits;
 use crate::{
     fleet::Fleet,
     sync::item::{Item, Section},
     sync::kind::Kind,
-    util::style::{self, Paint, Style},
+    trust::{self, verify::Refused},
+    util::output::{self, Block, Row},
+    util::style::{Paint, Style},
 };
+use anyhow::Result;
 
 impl Kind {
     pub fn area(self) -> Area {
@@ -61,112 +64,74 @@ impl Area {
             Area::Settings => "Settings",
         }
     }
+
+    pub fn label(self, member: Option<&str>) -> String {
+        let area = self.title().to_lowercase();
+        match member {
+            Some(name) => format!("{area} · {name}"),
+            None => area,
+        }
+    }
 }
 
-pub fn heading(fleet: &Fleet, item: &Item) -> String {
-    let area = item.kind.area().title();
-    match owner(fleet, item) {
-        Some(i) => format!("{area} · {}", fleet.members[i].name),
-        None => area.to_owned(),
-    }
+pub fn label(fleet: &Fleet, item: &Item) -> String {
+    let owner = owner(fleet, item).map(|i| fleet.members[i].name.as_str());
+    item.kind.area().label(owner)
 }
 
 pub fn owner(fleet: &Fleet, item: &Item) -> Option<usize> {
     item.member.filter(|_| fleet.members.len() > 1)
 }
 
-pub fn summary(report: &Report, style: Style) {
-    let count = |section| {
-        report
-            .shown
-            .iter()
-            .filter(|item| item.section == section)
-            .count()
+pub fn row(fleet: &Fleet, item: &Item) -> Row {
+    let row = Row::marked(label(fleet, item), item.mark(), &item.subject);
+    let row = match item.beyond_sign() {
+        Some(said) => row.saying(said, None),
+        None => row,
     };
-    let review = count(Section::Attention) + count(Section::Machine);
-    let apply = count(Section::Fleet);
-    let bold = |n: usize| style.paint(n, &[Paint::Bold]);
-    if review + apply == 0 {
-        println!(
-            "{} Nothing differs from the {} type",
-            style.paint("✓", &[Paint::Green, Paint::Bold]),
-            report.fleet.type_name
-        );
-    }
-    if review > 0 {
-        println!("{} to review     {}", bold(review), style.command("review"));
-    }
-    if apply > 0 {
-        println!("{} to apply      {}", bold(apply), style.command("apply"));
-    }
-}
-
-pub fn print_section(fleet: &Fleet, section: Section, items: &[&Item], style: Style) {
-    if items.is_empty() {
-        return;
-    }
-    let title = format!("{} · {}", section.title(), items.len());
-    println!("{}", style.paint(title, &[Paint::Bold, section.paint()]));
-    print_groups(fleet, items, style);
-}
-
-pub fn print_groups(fleet: &Fleet, items: &[&Item], style: Style) {
-    let columns = Columns::of(items);
-    for group in items.chunk_by(|a, b| heading(fleet, a) == heading(fleet, b)) {
-        println!(
-            "  {}",
-            style.paint(heading(fleet, group[0]), &[Paint::Bold])
-        );
-        for item in group {
-            println!("{}", line(item, style, columns));
-        }
-    }
-    println!();
-}
-
-#[derive(Clone, Copy)]
-pub struct Columns {
-    subject: usize,
-    verb: usize,
-}
-
-impl Columns {
-    pub fn of(items: &[&Item]) -> Self {
-        let widest = |text: &dyn Fn(&Item) -> usize| items.iter().map(|i| text(i)).max();
-        Columns {
-            subject: widest(&|i| style::visible(&style::clean(&i.subject)))
-                .unwrap_or(0)
-                .min(style::LEFT_COLUMN),
-            verb: widest(&|i| style::visible(&i.verb())).unwrap_or(0),
-        }
-    }
-}
-
-pub fn line(item: &Item, style: Style, columns: Columns) -> String {
-    let (sign, paint) = item.sign();
-    let verb_paint = match item.section {
-        Section::Fleet => Paint::Cyan,
-        _ => paint,
+    let row = match item.shows_secret() {
+        true => row.saying("secret", Some(Paint::Magenta)),
+        false => row,
     };
-    let mut extras = Vec::new();
-    if item.shows_secret() {
-        extras.push(style.paint("secret", &[Paint::Magenta, Paint::Bold]));
+    match item.kind {
+        Kind::Key => row,
+        _ => row.noting(&item.note),
     }
-    if !item.note.is_empty() {
-        extras.push(style.paint(style::clean(&item.note), &[Paint::Dim]));
+}
+
+pub fn print_trust(fleet: &Fleet) -> Result<()> {
+    if let Some(command) = trust::trust_command(fleet)? {
+        println!(
+            "{} On a machine that signs for the fleet, run",
+            Style::stdout().next()
+        );
+        println!("{command}");
     }
-    let subject = style::clean(&item.subject);
-    let text = format!(
-        "    {} {}  {}  {}",
-        style.paint(sign, &[paint, Paint::Bold]),
-        style::pad(&subject, columns.subject),
-        style::pad(&style.paint(item.verb(), &[verb_paint]), columns.verb),
-        extras.join("  "),
-    );
-    let text = text.trim_end();
-    if style.terminal {
-        style::wrap(text, style::width()).join("\n")
-    } else {
-        text.to_owned()
+    Ok(())
+}
+
+pub fn block<'a>(
+    fleet: &Fleet,
+    section: Section,
+    items: impl IntoIterator<Item = &'a Item>,
+) -> Block {
+    Block {
+        title: section.title(),
+        paint: section.paint(),
+        rows: items.into_iter().map(|item| row(fleet, item)).collect(),
     }
+}
+
+pub fn print_refused(commit: &Refused) {
+    let item = commits::refused(commit);
+    let row = Row::marked("commit", item.mark(), &item.subject);
+    output::show(&[Block {
+        title: Section::Attention.title(),
+        paint: Section::Attention.paint(),
+        rows: vec![
+            row.saying(item.beyond_sign().unwrap_or_default(), None)
+                .noting(&item.note),
+        ],
+    }]);
+    output::next([commits::settle()]);
 }

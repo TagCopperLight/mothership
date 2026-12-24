@@ -6,6 +6,7 @@ use crate::{
     },
     system::host,
     util::file,
+    util::output,
     util::prompt::{Choice, Prompt},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -103,7 +104,7 @@ impl Saved {
             return Ok(None);
         };
         let saved: Saved = toml::from_str(&text).with_context(|| format!("parsing {SAVED}"))?;
-        println!("The last run's answers:");
+        println!("The last run's answers");
         println!("  {}", saved.describe());
         Ok(prompt.confirm("Use these answers")?.then_some(saved))
     }
@@ -160,7 +161,7 @@ fn yes_or_no(flag: &str, value: &str) -> Result<bool> {
 pub fn fleet_url(flags: &Flags, prompt: &mut Prompt) -> Result<String> {
     match &flags.fleet {
         Some(url) => Ok(url.clone()),
-        None => prompt.line("Fleet repository:"),
+        None => prompt.line("Fleet repository"),
     }
 }
 
@@ -238,7 +239,7 @@ fn asked(flags: &Flags, prompt: &mut Prompt, dir: &Path) -> Result<Machine> {
 pub fn admin_name(flags: &Flags, prompt: &mut Prompt) -> Result<String> {
     match &flags.admin {
         Some(name) => Ok(name.clone()),
-        None => prompt.line("Admin, who commits and pushes the fleet:"),
+        None => prompt.line("Admin, who commits and pushes the fleet"),
     }
 }
 
@@ -271,10 +272,10 @@ pub fn hostname(flags: &Flags, prompt: &mut Prompt) -> Result<String> {
     match &flags.hostname {
         Some(name) => host::check(name).map(|()| name.clone()),
         None => loop {
-            let name = prompt.line("Hostname:")?;
+            let name = prompt.line("Hostname")?;
             match host::check(&name) {
                 Ok(()) => return Ok(name),
-                Err(e) => println!("{e}."),
+                Err(e) => output::failed(format!("{e}")),
             }
         },
     }
@@ -296,11 +297,11 @@ pub fn timezone(flags: &Flags, prompt: &mut Prompt) -> Result<String> {
         Some(name) if known_timezone(name) => Ok(name.clone()),
         Some(name) => bail!("{name} isn't a time zone, such as Europe/Paris"),
         None => loop {
-            let name = prompt.line("Time zone, such as Europe/Paris:")?;
+            let name = prompt.line("Time zone, such as Europe/Paris")?;
             if known_timezone(&name) {
                 return Ok(name);
             }
-            println!("{name} isn't in /usr/share/zoneinfo.");
+            output::failed(format!("{name} isn't in /usr/share/zoneinfo"));
         },
     }
 }

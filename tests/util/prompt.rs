@@ -28,9 +28,9 @@ fn a_single_choice_needs_no_answer_and_none_is_an_error() {
 #[test]
 fn a_hidden_answer_keeps_its_spaces_and_a_shown_one_loses_them() {
     let mut prompt = Prompt::answering(" pass phrase \n  box  \n");
-    assert_eq!(prompt.hidden("Passphrase:").unwrap(), " pass phrase ");
-    assert_eq!(prompt.line("Hostname:").unwrap(), "box");
-    assert!(prompt.line("Hostname:").is_err());
+    assert_eq!(prompt.hidden("Passphrase").unwrap(), " pass phrase ");
+    assert_eq!(prompt.line("Hostname").unwrap(), "box");
+    assert!(prompt.line("Hostname").is_err());
 }
 
 #[test]
@@ -46,5 +46,5 @@ fn yes_confirms_everything_and_refuses_what_needs_typing() {
     let mut prompt = Prompt::yes();
     assert!(prompt.confirm("Go on").unwrap());
     assert!(prompt.ask("›", &[('a', 1)]).is_err());
-    assert!(prompt.hidden("Recovery key:").is_err());
+    assert!(prompt.hidden("Recovery key").is_err());
 }

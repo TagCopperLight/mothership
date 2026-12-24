@@ -13,16 +13,15 @@ Apply fails before it installs anything, and changes nothing else.
 
 ```console
 $ echo y | sudo mothership apply
-Coming from the fleet · 4
-  Packages
-    + alpha            install
-    + gamma            install
-    + zeta             install
-  Files
-    + /etc/fleet.conf  create
+Coming from the fleet
+  packages   + alpha
+             + gamma
+             + zeta
+  files      + /etc/fleet.conf
 
-Apply [y/N]? y
-Error: zeta not in pacman's repos, and system.toml sets no aur_helper
+Apply? [y/N] y
+  ✗ packages      installing alpha, gamma and zeta
+✗ zeta not in pacman's repos, and system.toml sets no aur_helper
 [exit 1]
 $ pacman -Qq alpha
 error: package 'alpha' was not found
@@ -46,9 +45,15 @@ Apply fails the same way, before pacman installs anything.
 
 ```console
 $ echo y | sudo mothership apply
-...
-Apply [y/N]? y
-Error: system.toml names paru as the AUR helper, but me has no paru
+Coming from the fleet
+  packages   + alpha
+             + gamma
+             + zeta
+  files      + /etc/fleet.conf
+
+Apply? [y/N] y
+  ✗ packages      installing alpha, gamma and zeta
+✗ system.toml names paru as the AUR helper, but me has no paru
 [exit 1]
 $ pacman -Qq alpha
 error: package 'alpha' was not found

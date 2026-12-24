@@ -26,7 +26,7 @@ $ sudo cp /root/laptop.txt /etc/mothership/key.txt && sudo cp /root/laptop-signi
 > printf '\ny\n' | sudo mothership trust newbox workstation root="$(sudo grep -o 'age1.*' /root/new.txt)" \
 > me="$(grep -o 'age1.*' ~/new.txt)" me="$(cat ~/.ssh/id_ed25519.pub)" \
 > signing="$(sudo ssh-keygen -y -f /root/new-signing)" | tail -1 > ~/code && cat ~/code
-On newbox, type this code: [0-9a-f]{12} (re)
+→ On newbox, type the code [0-9a-f]{12} (re)
 ```
 
 The new machine has checked no commit yet, so an attacker who can push could have rewritten the
@@ -40,15 +40,15 @@ $ sudo mv /root/new.txt /etc/mothership/key.txt && sudo mv /root/new-signing /et
 > printf 'name = "newbox"\ntype = "workstation"\n' | sudo tee /etc/mothership/machine.toml >/dev/null &&
 > sudo rm -r /var/lib/mothership/fleet.git /var/lib/mothership/current /var/lib/mothership/checked
 $ echo n | sudo mothership apply
-Error: this machine trusts no commit of the fleet yet: run `sudo mothership install`
+✗ this machine trusts no commit of the fleet yet: run `sudo mothership install`
 [exit 1]
 $ printf 'c\nbadc0de\nc\n%s\n' "$(grep -o '[0-9a-f]*$' ~/code)" | sudo mothership install > ~/out; head -6 ~/out
 This machine needs a fleet commit to trust first.
-c type the code it prints · r type the recovery key › c
-Code: badc0de
-That code doesn't work: the fleet has no commit badc0de
-This machine needs a fleet commit to trust first.
-c type the code it prints · r type the recovery key › c
+
+  c code       type the code it prints
+  r recovery   type the recovery key
+› c
+Code › badc0de
 $ sudo cat /etc/wifi.conf /etc/mothership/machine.toml
 psk=WIFI-SECRET
 name = "newbox"
@@ -62,23 +62,37 @@ $ sudo rm /etc/mothership/key.txt /etc/mothership/signing &&
 > printf 'name = "spare"\ntype = "workstation"\n' | sudo tee /etc/mothership/machine.toml >/dev/null
 $ printf 'r\n%s\n\ny\n' "$(grep AGE-SECRET ~/recovery.txt)" | sudo mothership install |
 > sed 's/age1[a-z0-9]*/<key>/g; s/ssh-ed25519 [A-Za-z0-9+/]*/<ssh>/g'
-Run this on a machine that signs for the fleet:
-  sudo mothership trust spare workstation root=<key> me=<key> 'me=<ssh>' 'signing=<ssh>'
-c type the code it prints · r type the recovery key › r
-Recovery key: 
-spare may change: Enter for types/workstation, * for everything, or folders separated by spaces › 
-Re-encrypting:
-  /etc/wifi.conf  workstation/root
-spare opens the 1 secrets of workstation/root now.
-spare opens the 0 secrets of workstation/me now.
-workstation/me on spare has an SSH key in the fleet now.
-spare signs for the fleet now.
-Trust spare as workstation:
-  A machines/spare.toml
-  M types/workstation/etc/wifi.conf.age
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust spare as workstation (re)
-...
+→ On a machine that signs for the fleet, run
+sudo mothership trust spare workstation root=<key> me=<key> 'me=<ssh>' 'signing=<ssh>'
+
+  c code       type the code it prints
+  r recovery   type the recovery key
+› r
+Recovery key ›
+
+What may spare sign?
+  Enter types/workstation
+  *     everything
+  or folders, separated by spaces
+›
+
+To the fleet
+  commit     Trust spare as workstation
+  signs      types/workstation
+  opens      1 secret of root
+  ssh        me
+  files      + machines/spare.toml
+             ~ types/workstation/etc/wifi.conf.age
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+Coming from the fleet
+  files      + chezmoi  its config isn't the one mothership writes
+
+  ✓ files           changed the chezmoi config
+
+✓ Applied 1 change
+✓ Nothing differs from the workstation type
 $ ls /var/lib/mothership/fleet/machines
 machine.toml
 newbox.toml
@@ -94,5 +108,5 @@ Only the recovery key the fleet names works. Here, root's new key stands in for 
 ```console
 $ sudo rm /etc/mothership/key.txt && echo y | sudo mothership apply &>/dev/null
 $ printf 'r\n%s\n' "$(sudo grep AGE-SECRET /etc/mothership/key.txt)" | sudo mothership install 2>&1 | tail -1
-Error: that isn't the recovery key the fleet's mothership.toml names
+✗ that isn't the recovery key the fleet's mothership.toml names
 ```

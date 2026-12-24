@@ -39,15 +39,30 @@ pub struct Style {
 
 impl Style {
     pub fn stdout() -> Self {
-        let terminal = io::stdout().is_terminal();
+        Style::on(io::stdout().is_terminal())
+    }
+
+    pub fn stderr() -> Self {
+        Style::on(io::stderr().is_terminal())
+    }
+
+    fn on(terminal: bool) -> Self {
         Style {
             terminal,
             color: terminal && std::env::var_os("NO_COLOR").is_none(),
         }
     }
 
-    pub fn command(self, command: &str) -> String {
-        self.paint(format!("sudo mothership {command}"), &[Paint::Cyan])
+    pub fn done(self) -> String {
+        self.paint("✓", &[Paint::Green, Paint::Bold])
+    }
+
+    pub fn failed(self) -> String {
+        self.paint("✗", &[Paint::Red, Paint::Bold])
+    }
+
+    pub fn next(self) -> String {
+        self.paint("→", &[Paint::Cyan, Paint::Bold])
     }
 
     pub fn paint(self, text: impl Display, paints: &[Paint]) -> String {
@@ -57,11 +72,6 @@ impl Style {
         let codes: Vec<String> = paints.iter().map(|p| p.code().to_string()).collect();
         format!("\x1b[{}m{text}\x1b[0m", codes.join(";"))
     }
-}
-
-pub fn step(text: &str) {
-    let line = format!("{}…", clean(text));
-    println!("{}", Style::stdout().paint(line, &[Paint::Dim]));
 }
 
 pub fn count(n: usize, noun: &str) -> String {
@@ -91,6 +101,14 @@ pub fn capitalize(text: &str) -> String {
         .unwrap_or_default()
 }
 
+pub fn lower(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -101,6 +119,10 @@ pub fn clean(text: &str) -> String {
         }
     }
     out
+}
+
+pub fn clean_lines(text: &str) -> String {
+    text.lines().map(clean).collect::<Vec<_>>().join("\n")
 }
 
 fn is_invisible(c: char) -> bool {
@@ -179,15 +201,21 @@ pub fn wrap(line: &str, width: usize) -> Vec<String> {
     rows
 }
 
-pub fn print_pairs(pairs: &[(String, String)]) {
-    let width = pairs.iter().map(|(left, _)| visible(&clean(left))).max();
-    let width = width.unwrap_or(0).min(LEFT_COLUMN);
-    for (left, right) in pairs {
-        println!("  {}  {right}", pad(&clean(left), width));
+pub fn shorten(text: &str, width: usize) -> String {
+    if visible(text) <= width {
+        return text.to_owned();
     }
+    let mut short = String::new();
+    let mut shown = 1;
+    for c in text.chars() {
+        shown += c.width().unwrap_or(0);
+        if shown > width {
+            break;
+        }
+        short.push(c);
+    }
+    format!("{short}…")
 }
-
-pub const LEFT_COLUMN: usize = 40;
 
 pub fn pad(text: &str, width: usize) -> String {
     let fill = width.saturating_sub(visible(text));

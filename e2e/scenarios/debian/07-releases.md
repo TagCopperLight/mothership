@@ -13,10 +13,8 @@ $ cd /var/lib/mothership/fleet && sha=$(sha256sum /usr/local/bin/psst-relay | cu
 > echo y | sudo mothership commit "Run psst's relay" > /dev/null
 $ echo y | sudo mothership apply > /dev/null 2>&1
 $ sudo mothership scan
-Changed on this machine · 1
-  Binaries
-    + /usr/local/bin/handmade  not in the fleet
+Changed on this machine
+  binaries   + /usr/local/bin/handmade
 
-1 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   1 to settle
 ```

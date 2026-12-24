@@ -1,5 +1,5 @@
 use crate::{
-    fleet::{self, Fleet, Here, homes, machines::Machines, sync},
+    fleet::{self, Fleet, Here, homes, machines::Machines, stage::About, sync},
     secrets::{self, AGE},
     services::{SECRETS, SERVICE_TOML, SERVICES},
     system::host,
@@ -65,15 +65,20 @@ pub fn run(services: &[String], name: &str) -> Result<()> {
     let wanted = Wanted::parse_all(services, name, &machine.device_type)?;
     let shown: Vec<String> = wanted.iter().map(Wanted::shown).collect();
     let message = format!("Set {name} of {}", shown.join(", "));
-    trust::commit::edit_fleet(&message, |fleet, prompt| match &wanted[..] {
-        [one] => set(fleet, one, prompt),
-        several => share(fleet, several, name, prompt),
-    })
-    .map(drop)
+    let outcome = trust::commit::edit_fleet(&message, |fleet, prompt| {
+        match &wanted[..] {
+            [one] => set(fleet, one, prompt)?,
+            several => share(fleet, several, name, prompt)?,
+        }
+        Ok(About::default())
+    })?;
+    outcome.say();
+    Ok(())
 }
 
 fn read_value(name: &str, prompt: &mut Prompt) -> Result<String> {
     let value = prompt.hidden(&format!("{name}'s value"))?;
+    println!();
     if value.is_empty() {
         bail!("{name} stays as it was, since the value is empty");
     }

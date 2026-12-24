@@ -1,3 +1,4 @@
+use super::{applied, scan::Area};
 use crate::{
     fleet::{Applying, Fleet, Manager, Member, Mode, Tool},
     home::{chezmoi, dconf, tools},
@@ -7,6 +8,8 @@ use crate::{
     system::systemd,
     util::cmd::{self, As},
     util::file,
+    util::progress::{self, Task},
+    util::style,
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -187,12 +190,18 @@ impl Revert {
         }
     }
 
+    pub fn fits_a_sign(&self) -> bool {
+        !matches!(
+            self,
+            Revert::Machine(Machine::Etc(Etc::Restore { .. })) | Revert::User(User::Shell(_))
+        )
+    }
+
     pub fn done(&self) -> Done {
-        let (verb, what, detail) = match self {
+        match self {
             Revert::Machine(change) => change.done(),
             Revert::User(change) => change.done(),
-        };
-        Done { verb, what, detail }
+        }
     }
 
     pub fn reported_separately(&self) -> bool {
@@ -217,11 +226,11 @@ impl Revert {
 }
 
 impl Machine {
-    fn done(&self) -> (&'static str, What, Option<String>) {
+    fn done(&self) -> Done {
         let named = |name: &str| What::Named(name.to_string());
         let path = |path: &Path| What::Named(path.display().to_string());
         let detail = |path: &Path| Some(path.display().to_string());
-        match self {
+        let (verb, what, detail) = match self {
             Machine::Install(name) => ("installed", named(name), None),
             Machine::Uninstall(name) => ("uninstalled", named(name), None),
             Machine::Etc(Etc::Write(p)) => ("changed", What::Counted(Noun::EtcFile), detail(p)),
@@ -259,14 +268,15 @@ impl Machine {
             Machine::Applying(Applying::Manual) => {
                 ("turned automatic apply off", What::Whole, None)
             }
-        }
+        };
+        Done { verb, what, detail }
     }
 }
 
 impl User {
-    fn done(&self) -> (&'static str, What, Option<String>) {
+    fn done(&self) -> Done {
         let named = |name: &str| What::Named(name.to_string());
-        match self {
+        let (verb, what, detail) = match self {
             User::Shell(shell) => ("set the login shell to", named(shell), None),
             User::Join(group) => ("joined", named(group), None),
             User::Leave(group) => ("left", named(group), None),
@@ -292,7 +302,8 @@ impl User {
             User::ResetDconf { key, .. } => {
                 ("reset", What::Counted(Noun::DconfKey), Some(key.clone()))
             }
-        }
+        };
+        Done { verb, what, detail }
     }
 
     pub fn needs_service_manager(&self) -> bool {
@@ -330,10 +341,14 @@ impl Unit {
 pub type Owned<'a> = (Option<usize>, &'a Revert);
 
 pub fn run(fleet: &Fleet, reverts: &[Owned]) -> Result<()> {
-    run_with(fleet, reverts, services::Mode::Full)
+    run_with(fleet, reverts, services::Mode::Full).map(drop)
 }
 
-pub fn run_with(fleet: &Fleet, reverts: &[Owned], services_mode: services::Mode) -> Result<()> {
+pub fn run_with(
+    fleet: &Fleet,
+    reverts: &[Owned],
+    services_mode: services::Mode,
+) -> Result<Vec<String>> {
     let mut machine = Vec::new();
     let mut users: Vec<Vec<&User>> = fleet.members.iter().map(|_| Vec::new()).collect();
     for (owner, revert) in reverts {
@@ -343,16 +358,46 @@ pub fn run_with(fleet: &Fleet, reverts: &[Owned], services_mode: services::Mode)
             (Revert::User(_), None) => bail!("a user's change came without its user"),
         }
     }
-    run_machine(fleet, &machine, services_mode)?;
+    let failed = run_machine(fleet, &machine, services_mode)?;
     for (member, mine) in fleet.members.iter().zip(&users) {
         if !mine.is_empty() {
             run_member(fleet, member, mine)?;
         }
     }
-    Ok(())
+    Ok(failed)
 }
 
-fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mode) -> Result<()> {
+fn step(area: Area, member: Option<&str>, doing: &str) -> Task {
+    progress::start(area.label(member), doing)
+}
+
+fn writing(paths: &[&Path]) -> String {
+    match paths {
+        [path] => format!("writing {}", path.display()),
+        paths => format!("writing {}", style::count(paths.len(), "file")),
+    }
+}
+
+fn switching(units: &[&Unit]) -> String {
+    let names: Vec<&str> = units
+        .iter()
+        .map(|unit| match unit {
+            Unit::Enable(name) | Unit::Disable(name) => name.as_str(),
+        })
+        .collect();
+    format!("switching {}", style::list(&names))
+}
+
+fn run_machine(
+    fleet: &Fleet,
+    changes: &[&Machine],
+    services_mode: services::Mode,
+) -> Result<Vec<String>> {
+    let mut failed = Vec::new();
+    let said = |wanted: &dyn Fn(&Machine) -> bool| {
+        let wanted = changes.iter().filter(|change| wanted(change));
+        applied::said(wanted.map(|change| change.done()))
+    };
     let (mut install, mut uninstall, mut etc, mut units, mut users, mut containers) = (
         Vec::new(),
         Vec::new(),
@@ -378,24 +423,49 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mod
     let (sources, etc): (Vec<&Etc>, Vec<&Etc>) = etc
         .into_iter()
         .partition(|change| distro.configures(change.path()));
-    for change in &sources {
-        change_etc(fleet, change)?;
-    }
+    let files = |changes: &[&Etc]| -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<&Path> = changes.iter().map(|change| change.path()).collect();
+        let task = step(Area::Files, None, &writing(&paths));
+        for change in changes {
+            change_etc(fleet, change)?;
+        }
+        task.done(said(&|change| {
+            matches!(change, Machine::Etc(etc) if changes.iter().any(|c| std::ptr::eq(*c, etc)))
+        }));
+        Ok(())
+    };
+    files(&sources)?;
     if !install.is_empty() {
+        let doing = format!("installing {}", style::list(&install));
+        let task = step(Area::Packages, None, &doing);
         distro.install(&fleet.aur(), &install)?;
+        task.done(said(&|change| matches!(change, Machine::Install(_))));
     }
     let (removals, containers): (Vec<&services::Action>, Vec<&services::Action>) = containers
         .into_iter()
         .partition(|action| action.takes_away());
     if !removals.is_empty() {
-        services::run(fleet, &removals, services_mode)?;
+        failed.extend(services::run(fleet, &removals, services_mode)?);
     }
     if !uninstall.is_empty() {
-        distro.uninstall(&fleet.listed_packages(), &uninstall)?;
+        let doing = format!("uninstalling {}", style::list(&uninstall));
+        let task = step(Area::Packages, None, &doing);
+        let stay = distro.uninstall(&fleet.listed_packages(), &uninstall)?;
+        let kept = |name: &str| stay.iter().any(|(stays, _)| stays == name);
+        match uninstall.iter().all(|name| kept(name)) {
+            true => task.done("kept what others need"),
+            false => task.done(said(
+                &|change| matches!(change, Machine::Uninstall(name) if !kept(name)),
+            )),
+        }
+        for (_, why) in &stay {
+            progress::note(why);
+        }
     }
-    for change in &etc {
-        change_etc(fleet, change)?;
-    }
+    files(&etc)?;
     if !sources.is_empty() || !etc.is_empty() {
         cmd::root("systemctl", &["daemon-reload"])?;
     }
@@ -406,7 +476,20 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mod
         .collect();
     let restarted = match binaries.is_empty() {
         true => Vec::new(),
-        false => release::apply::run(fleet, &binaries)?,
+        false => {
+            let paths: Vec<&Path> = binaries.iter().map(|change| change.path()).collect();
+            let task = step(Area::Binaries, None, &writing(&paths));
+            let swapped = release::apply::run(fleet, &binaries)?;
+            let deleted = said(&|change| matches!(change, Machine::Binary(Binary::Delete(_))));
+            let deleted = (!deleted.is_empty()).then_some(deleted);
+            let said: Vec<String> = swapped.said.into_iter().chain(deleted).collect();
+            match swapped.failed.is_empty() {
+                true => task.done(said.join(", ")),
+                false => task.failed(said.join(", "), ""),
+            }
+            failed.extend(swapped.failed);
+            swapped.restarted
+        }
     };
     let mut readers = fleet.readers(&changed);
     let timers = systemd::changed_timers(&changed);
@@ -415,28 +498,46 @@ fn run_machine(fleet: &Fleet, changes: &[&Machine], services_mode: services::Mod
     readers.sort_unstable();
     readers.dedup();
     if !readers.is_empty() {
+        let doing = format!("restarting {}", readers.join(", "));
+        let task = step(Area::Services, None, &doing);
         cmd::root(
             "systemctl",
             &[&["try-restart", "--"][..], &readers].concat(),
         )?;
-        println!("Restarted {}, where running", readers.join(", "));
+        task.done(format!(
+            "restarted {}, where running",
+            style::list(&readers)
+        ));
     }
-    systemctl_batch(&[], &units)?;
+    if !units.is_empty() {
+        let task = step(Area::Services, None, &switching(&units));
+        systemctl_batch(&[], &units)?;
+        task.done(said(&|change| matches!(change, Machine::Unit(_))));
+    }
     for (name, shell) in users {
+        let task = step(Area::Users, None, &format!("creating {name}"));
         create_user(name, shell.as_deref())?;
+        task.done(format!("created {name}"));
     }
     if !containers.is_empty() {
-        services::run(fleet, &containers, services_mode)?;
+        failed.extend(services::run(fleet, &containers, services_mode)?);
     }
     if let Some(applying) = applying {
+        let task = step(Area::Services, None, "setting automatic apply");
         super::automatic::set(applying)?;
+        task.done(said(&|change| matches!(change, Machine::Applying(_))));
     }
-    Ok(())
+    Ok(failed)
 }
 
 fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
     let user = member.user();
     let name = &user.name;
+    let shown = (fleet.members.len() > 1).then_some(name.as_str());
+    let said = |wanted: &dyn Fn(&User) -> bool| {
+        let wanted = changes.iter().filter(|change| wanted(change));
+        applied::said(wanted.map(|change| change.done()))
+    };
     let (mut account, mut linger, mut installers, mut tools) =
         (Vec::new(), None, Vec::new(), Vec::new());
     let (mut files, mut units, mut init) = (Vec::new(), Vec::new(), false);
@@ -461,16 +562,44 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
         }
     }
     if init {
+        let task = step(Area::Files, shown, "writing chezmoi's config");
         chezmoi::init(member.user(), &member.chezmoi_config(fleet))?;
+        task.done(said(&|change| matches!(change, User::InitChezmoi)));
     }
-    for (program, args) in account {
-        cmd::root(program, &args)?;
+    if !account.is_empty() || linger.is_some() {
+        let task = step(Area::Account, shown, &format!("changing {name}'s"));
+        for (program, args) in account {
+            cmd::root(program, &args)?;
+        }
+        match linger {
+            Some(true) => cmd::root("loginctl", &["enable-linger", name])?,
+            Some(false) => cmd::root("loginctl", &["disable-linger", name])?,
+            None => {}
+        }
+        task.done(said(&|change| {
+            matches!(
+                change,
+                User::Shell(_) | User::Join(_) | User::Leave(_) | User::Linger(_)
+            )
+        }));
     }
-    match linger {
-        Some(true) => cmd::root("loginctl", &["enable-linger", name])?,
-        Some(false) => cmd::root("loginctl", &["disable-linger", name])?,
-        None => {}
-    }
+    let tooling = (!installers.is_empty() || !tools.is_empty()).then(|| {
+        let tools = tools.iter().filter_map(|change| match change {
+            User::InstallTool { tool, .. } | User::ReinstallTool { tool, .. } => Some(tool.name()),
+            User::UninstallTool { name, .. } => Some(name.as_str()),
+            _ => None,
+        });
+        let names: Vec<&str> = installers
+            .iter()
+            .map(|name| name.as_str())
+            .chain(tools)
+            .collect();
+        step(
+            Area::Tools,
+            shown,
+            &format!("changing {}", style::list(&names)),
+        )
+    });
     for name in installers {
         let installer = member
             .config
@@ -491,10 +620,26 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
             _ => unreachable!("only tool changes are collected"),
         }
     }
+    if let Some(task) = tooling {
+        task.done(said(&|change| {
+            matches!(
+                change,
+                User::RunInstaller(_)
+                    | User::InstallTool { .. }
+                    | User::ReinstallTool { .. }
+                    | User::UninstallTool { .. }
+            )
+        }));
+    }
     if !files.is_empty() {
+        let paths: Vec<&Path> = files.iter().map(Path::new).collect();
+        let task = step(Area::Files, shown, &writing(&paths));
         let args = [&[OsStr::new("apply"), OsStr::new("--force")], &files[..]].concat();
         cmd::run(As::User(user), "chezmoi", &args)?;
+        task.done(said(&|change| matches!(change, User::ApplyFile { .. })));
     }
+    let settings = (!dconf_write.is_empty() || !dconf_reset.is_empty())
+        .then(|| step(Area::Settings, shown, "writing dconf's"));
     if !units.is_empty() || !dconf_write.is_empty() || !dconf_reset.is_empty() {
         cmd::root(
             "systemctl",
@@ -522,11 +667,18 @@ fn run_member(fleet: &Fleet, member: &Member, changes: &[&User]) -> Result<()> {
             cmd::run(As::User(user), "sh", &args)?;
         }
     }
+    if let Some(task) = settings {
+        task.done(said(&|change| {
+            matches!(change, User::WriteDconf { .. } | User::ResetDconf { .. })
+        }));
+    }
     if !units.is_empty() {
+        let task = step(Area::UserServices, shown, &switching(&units));
         let machine = format!("{name}@");
         let scope = ["--user", "--machine", &machine];
         cmd::root("systemctl", &[&scope[..], &["daemon-reload"]].concat())?;
         systemctl_batch(&scope, &units)?;
+        task.done(said(&|change| matches!(change, User::Unit(_))));
     }
     Ok(())
 }
@@ -588,7 +740,10 @@ fn change_etc(fleet: &Fleet, change: &Etc) -> Result<()> {
         Etc::Delete(_) if path.is_dir() => Ok(fs::remove_dir_all(path)?),
         Etc::Delete(_) => Ok(fs::remove_file(path)?),
     };
-    run().with_context(|| format!("changing {}", path.display()))
+    run().with_context(|| match change {
+        Etc::Write(_) | Etc::Restore { .. } => format!("{} stays as it was", path.display()),
+        Etc::Delete(_) => format!("deleting {}", path.display()),
+    })
 }
 
 fn run_check(check: &[String], new: &Path) -> Result<()> {

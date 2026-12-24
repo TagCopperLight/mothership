@@ -95,7 +95,7 @@ fn compare(tools: &Tools, manager: Manager, installed: &BTreeMap<String, Source>
             Source::Other(text) => (text.clone(), None),
         };
         let item = match tools.find(manager, name) {
-            None => Item::new(Kind::Tool, Change::Added, subject(name), "installed")
+            None => Item::plain(Kind::Tool, Change::Added, subject(name))
                 .noting(format!("from {machine}"))
                 .reverting(revert::User::UninstallTool {
                     manager,
@@ -119,20 +119,15 @@ fn compare(tools: &Tools, manager: Manager, installed: &BTreeMap<String, Source>
             .iter()
             .filter(|tool| !installed.contains_key(tool.name()))
             .map(|tool| {
-                Item::new(
-                    Kind::Tool,
-                    Change::Removed,
-                    subject(tool.name()),
-                    "uninstalled",
-                )
-                .with(Add::Undeclare {
-                    key: Key::Tools(manager),
-                    name: tool.name().to_owned(),
-                })
-                .reverting(revert::User::InstallTool {
-                    manager,
-                    tool: tool.clone(),
-                })
+                Item::plain(Kind::Tool, Change::Removed, subject(tool.name()))
+                    .with(Add::Undeclare {
+                        key: Key::Tools(manager),
+                        name: tool.name().to_owned(),
+                    })
+                    .reverting(revert::User::InstallTool {
+                        manager,
+                        tool: tool.clone(),
+                    })
             }),
     );
     items

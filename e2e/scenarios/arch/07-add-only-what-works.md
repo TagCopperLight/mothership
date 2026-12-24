@@ -25,37 +25,66 @@ so review doesn't offer to add them.
 
 ```console
 $ printf 'a\np\na\np\np\np\ny\n' | sudo mothership review
-[1/5] Packages
-    + omega  installed  An app built on this machine
-  a  add         add it to `packages` in system.toml
-  r  revert      uninstall
-  i ignore · p pass · q quit
-  › a
-  failed: it is in neither pacman's repos nor the AUR (yay -Si omega failed: -> No AUR package found for omega). List it in `built_packages` by hand, with where it comes from
-  › p
-[2/5] Packages
-    + zeta  installed  An app only the AUR has
-  a  add         add it to `packages` in system.toml
-  r  revert      uninstall
-  i ignore · p pass · q quit
-  › a
-[3/5] Files
-    + /etc/systemd/system/mine.service  new
-...
-  › p
-[4/5] Services
-    + mine.service  enabled
-  r  revert      disable and stop
+1 of 5
+
+  packages   + omega  An app built on this machine
+
+  a add      add it to `packages` in system.toml
+  r revert   uninstall
+  i ignore   p pass     q quit
+› a
+✗ it is in neither pacman's repos nor the AUR (yay -Si omega failed: -> No AUR package found for omega). List it in `built_packages` by hand, with where it comes from
+› p
+
+2 of 5
+
+  packages   + zeta  An app only the AUR has
+
+  a add      add it to `packages` in system.toml
+  r revert   uninstall
+  i ignore   p pass     q quit
+› a
+
+3 of 5
+
+  files      + /etc/systemd/system/mine.service
+
+             │ [Service]
+             │ ExecStart=/bin/true
+             │ [Install]
+             │ WantedBy=multi-user.target
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   delete
+  i ignore   p pass     q quit
+› p
+
+4 of 5
+
+  services   + mine.service
+
   can't add: its unit file comes from outside the fleet
-  i ignore · p pass · q quit
-  › p
-[5/5] Account
-    + group mine  joined
-  r  revert      leave
+  r revert   disable and stop
+  i ignore   p pass     q quit
+› p
+
+5 of 5
+
+  account    + group mine
+
   can't add: no package the fleet lists creates this group
-  i ignore · p pass · q quit
-  › p
-...
+  r revert   leave
+  i ignore   p pass     q quit
+› p
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ types/workstation/system.toml
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+→ sudo mothership review   4 to settle
 ```
 
 Only `zeta` reached the fleet.

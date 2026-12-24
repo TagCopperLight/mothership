@@ -9,6 +9,7 @@ use crate::{
     trust::ssh,
     util::cmd::{self, As},
     util::prompt::Prompt,
+    util::style::Style,
     util::{file, http},
 };
 use anyhow::{Context, Result, bail};
@@ -87,11 +88,14 @@ pub fn clone(
         }
         while !lets_in(url, owner)? {
             let public = ssh::user_key(owner)?.context("install made the key")?;
-            println!("{} doesn't let this machine's key in yet.", remote.host);
+            println!("{} doesn't let this machine's key in yet", remote.host);
             if remote.host == github::HOST {
-                println!("On a machine logged in to gh, run:");
-                println!("  echo '{public}' | gh ssh-key add - --title {title}");
-                println!("or paste it at {NEW_KEY_PAGE}, titled {title}.");
+                println!(
+                    "{} On a machine logged in to gh, run",
+                    Style::stdout().next()
+                );
+                println!("echo '{public}' | gh ssh-key add - --title {title}");
+                println!("or paste it at {NEW_KEY_PAGE}, titled {title}");
             } else {
                 println!("Let it in for the fleet's repository: {public}");
             }

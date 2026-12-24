@@ -12,14 +12,16 @@ $ cd /var/lib/mothership/fleet &&
 > sed -i '1i include = ["relay"]' types/workstation/system.toml &&
 > echo y | sudo mothership commit "Include the relay layer" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 2
-  Packages
-    + beta              install
-  Files
-    + /etc/relay.conf  create
+Coming from the fleet
+  packages   + beta
+  files      + /etc/relay.conf
 
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      installed beta
+  ✓ files         changed /etc/relay.conf
+
+✓ Applied 2 changes
 $ cat /etc/relay.conf
 port = 1
 ```
@@ -30,20 +32,24 @@ including it gets, and offers no secret, since a layer holds none.
 ```console
 $ echo "port = 2" | sudo tee /etc/relay.conf >/dev/null
 $ printf 'a\ny\n' | sudo mothership review
-[1/1] Files
-    ~ /etc/relay.conf  edited
-      @@ -1 +1 @@
-      -port = 1
-      +port = 2
-  a  add         copy it into the relay layer's etc/, which every type including it gets
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
-1 added
-Review on machine: 1 added:
-  M layers/relay/etc/relay.conf
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 1
+
+  files      ~ /etc/relay.conf
+
+               │ -port = 1
+             1 │ +port = 2
+
+  a add      copy it into the relay layer's etc/, which every type including it gets
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ layers/relay/etc/relay.conf
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cat /var/lib/mothership/fleet/layers/relay/etc/relay.conf
 port = 2
 ```
@@ -55,5 +61,5 @@ fleet.
 $ cd /var/lib/mothership/fleet &&
 > cp types/workstation/etc/fleet.conf layers/relay/etc/ &&
 > echo y | sudo mothership commit "Hold fleet.conf twice" 2>&1 | tail -1
-Error: machines couldn't load the fleet after this change, so nothing changed: loading the workstation type: etc/fleet.conf is both in the workstation type and in the relay layer
+✗ machines couldn't load the fleet after this change, so nothing changed: loading the workstation type: etc/fleet.conf is both in the workstation type and in the relay layer
 ```

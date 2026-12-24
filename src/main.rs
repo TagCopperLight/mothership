@@ -18,12 +18,11 @@ mod util;
 use anyhow::{Context, bail};
 use fleet::{
     checkout,
-    git::short,
     sync::{self as fleet_sync, Remote},
 };
 use std::process::ExitCode;
 use sync::scan::Output;
-use util::prompt::Prompt;
+use util::{prompt::Prompt, style::Style};
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -63,11 +62,11 @@ fn main() -> ExitCode {
     let help = |arg: &String| matches!(arg.as_str(), "--help" | "-h" | "help");
     match &args[..] {
         [] => {
-            println!("{}", usage::text());
+            println!("{}", usage::text(Style::stdout()));
             return ExitCode::SUCCESS;
         }
         [arg] if help(arg) => {
-            println!("{}", usage::text());
+            println!("{}", usage::text(Style::stdout()));
             return ExitCode::SUCCESS;
         }
         [arg] if matches!(arg.as_str(), "version" | "--version" | "-V") => {
@@ -75,7 +74,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [install, arg] if install == "install" && help(arg) => {
-            println!("{}", usage::install());
+            println!("{}", usage::install(Style::stdout()));
             return ExitCode::SUCCESS;
         }
         _ => {}
@@ -93,9 +92,9 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            let text = format!("{e:#}");
-            let lines: Vec<String> = text.lines().map(util::style::clean).collect();
-            util::log::error(&lines.join("\n"));
+            if !e.is::<sync::apply::Told>() || util::log::to_journal() {
+                util::log::error(&e);
+            }
             ExitCode::FAILURE
         }
     }
@@ -134,9 +133,10 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         None => None,
     };
     if let Some(commit) = &refused
-        && !matches!(command, Command::Scan)
+        && matches!(command, Command::Apply)
     {
-        print_refused(commit);
+        sync::scan::print_refused(commit);
+        println!();
     }
     match (command, rest) {
         (Command::Scan, []) => sync::scan::run(refused, Output::Text),
@@ -165,17 +165,6 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
 }
 
-fn print_refused(commit: &trust::verify::Refused) {
-    println!(
-        "This machine refuses {} \"{}\" of {}, which claims to be by {}, and what follows it: {}",
-        short(&commit.commit),
-        commit.subject,
-        commit.date,
-        commit.author,
-        commit.why
-    );
-}
-
 enum Poll {
     Run,
     Trigger,
@@ -201,7 +190,7 @@ fn poll(mode: Poll) -> anyhow::Result<()> {
         let applied = fleet_sync::sync(&admin, Remote::Fetch).and_then(|synced| {
             due.set_remote(fleet::git::Git::at(fleet::git::GIT_DIR).rev(fleet_sync::ORIGIN)?);
             if let Some(commit) = &synced.refused {
-                print_refused(commit);
+                sync::scan::print_refused(commit);
             }
             sync::apply::unattended()
         });
@@ -217,7 +206,7 @@ fn poll(mode: Poll) -> anyhow::Result<()> {
     }
     let applied = fleet_sync::sync(&admin, Remote::Fetch).and_then(|synced| {
         if let Some(commit) = &synced.refused {
-            print_refused(commit);
+            sync::scan::print_refused(commit);
         }
         sync::apply::unattended()
     });

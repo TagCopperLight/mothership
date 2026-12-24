@@ -29,7 +29,7 @@ pub fn users(fleet: &Fleet) -> Result<Vec<Item>> {
     for person in user::people()? {
         if !fleet.profiles.iter().any(|p| p.name == person.name) {
             items.push(
-                Item::new(Kind::User, Change::Added, &person.name, "not in the fleet")
+                Item::plain(Kind::User, Change::Added, &person.name)
                     .with(Add::ListUser(person.name)),
             );
         }
@@ -82,7 +82,7 @@ pub fn scan(member: &Member, ships: &Ships) -> Result<Vec<Item>> {
     if !undeclared.is_empty() {
         let created = shipped_groups(ships)?;
         items.extend(undeclared.into_iter().map(|g| {
-            let item = Item::new(Kind::Account, Change::Added, format!("group {g}"), "joined")
+            let item = Item::plain(Kind::Account, Change::Added, format!("group {g}"))
                 .reverting(User::Leave(g.to_string()));
             if created.contains(g) {
                 item.with(Add::Declare {
@@ -99,7 +99,7 @@ pub fn scan(member: &Member, ships: &Ships) -> Result<Vec<Item>> {
             .iter()
             .filter(|d| !actual.contains(&d.as_str()))
             .map(|g| {
-                Item::new(Kind::Account, Change::Removed, format!("group {g}"), "left")
+                Item::plain(Kind::Account, Change::Removed, format!("group {g}"))
                     .with(Add::Undeclare {
                         key: Key::Groups,
                         name: g.clone(),

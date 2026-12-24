@@ -39,7 +39,7 @@ $ touch /tmp/bunker-fail
 $ printf 'r\n%s\nv\n\ny\n' "$(grep AGE-SECRET ~/recovery.txt)" |
 > sudo mothership install --admin me --fleet /home/me/fleet.git --type server --hostname box --remove-unlisted no 2>&1 |
 > tail -1
-Error: bunker restore --all failed: services are still stopped so nothing starts empty. Fix the error above and run `sudo mothership install` again, or pass --skip-restore to start without restoring: /usr/local/bin/bunker restore --all failed
+✗ bunker restore --all failed: services are still stopped so nothing starts empty. Fix the error above and run `sudo mothership install` again, or pass --skip-restore to start without restoring: /usr/local/bin/bunker restore --all failed
 $ grep -E 'enable.*(bunker\.timer|mothership-apply\.timer)' /var/log/systemctl.log
 [exit 1]
 $ sudo test -f /var/lib/mothership/restore-pending

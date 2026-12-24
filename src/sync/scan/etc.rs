@@ -59,13 +59,12 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
             items.push(Item::locked(Kind::Etc, path.display().to_string()));
             continue;
         }
-        let item =
-            |change, detail| Item::new(Kind::Etc, change, path.display().to_string(), detail);
+        let item = |change| Item::plain(Kind::Etc, change, path.display().to_string());
         let layer = fleet.layer(rel).map(str::to_owned);
         let item = match compare(fleet, rel, &path)? {
             Compare::Same => None,
             Compare::Differs(rendered) => Some(
-                item(Change::Edited, "edited")
+                item(Change::Edited)
                     .with(Add::CopyEtc {
                         rels: vec![rel.clone()],
                         storage: Storage::Clear,
@@ -76,7 +75,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
                     .guessing_tracked(&path),
             ),
             Compare::Missing(rendered) => Some(
-                item(Change::Removed, "deleted")
+                item(Change::Removed)
                     .with(Add::RemoveEtc {
                         rels: vec![rel.clone()],
                         layer,
@@ -147,11 +146,10 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
         );
     }
     items.extend(walk.unreadable.into_iter().map(|place| {
-        Item::new(
+        Item::plain(
             Kind::Etc,
             Change::Unreadable,
             place.path.display().to_string(),
-            "unreadable",
         )
         .noting(place.why)
     }));
@@ -160,7 +158,7 @@ pub fn scan(fleet: &Fleet, db: &Db) -> Result<Vec<Item>> {
 
 fn new(path: &Path) -> Result<Item> {
     Ok(
-        Item::new(Kind::Etc, Change::Added, path.display().to_string(), "new")
+        Item::plain(Kind::Etc, Change::Added, path.display().to_string())
             .with(Add::CopyEtc {
                 rels: vec![path.strip_prefix(file::ETC)?.to_path_buf()],
                 storage: Storage::Clear,
@@ -190,7 +188,7 @@ pub fn folder(dir: &Path, files: Vec<(PathBuf, Item)>, whole: bool) -> Result<It
             .map(|(path, _)| Ok(path.strip_prefix(base)?.to_path_buf()))
             .collect::<Result<Vec<_>>>()
     };
-    let item = Item::new(Kind::Etc, Change::Added, dir.display().to_string(), "new")
+    let item = Item::plain(Kind::Etc, Change::Added, dir.display().to_string())
         .with(Add::CopyEtc {
             rels: rels(Path::new(file::ETC))?,
             storage: Storage::Clear,
@@ -263,16 +261,11 @@ fn deleted_folder(dir: &Path, files: Vec<(PathBuf, Item)>) -> Result<Item> {
     let secret = files.iter().any(|(_, file)| file.secret == Secret::Fleet);
     let count = style::count(files.len(), "file");
     let children = files.into_iter().map(|(_, file)| file).collect();
-    let item = Item::new(
-        Kind::Etc,
-        Change::Removed,
-        dir.display().to_string(),
-        "deleted",
-    )
-    .noting(count)
-    .with(Add::RemoveEtc { rels, layer })
-    .showing(Preview::Names(names))
-    .holding(children, true);
+    let item = Item::plain(Kind::Etc, Change::Removed, dir.display().to_string())
+        .noting(count)
+        .with(Add::RemoveEtc { rels, layer })
+        .showing(Preview::Names(names))
+        .holding(children, true);
     Ok(if secret {
         item.secret(Secret::Fleet)
     } else {
@@ -328,7 +321,7 @@ fn compare(fleet: &Fleet, rel: &Path, path: &Path) -> Result<Compare> {
 
 fn edited(package: &Package, backup: &Backup, rel: &Path) -> Result<Option<Item>> {
     let path = &backup.path;
-    let item = |change, detail| Item::new(Kind::Etc, change, path.display().to_string(), detail);
+    let item = |change| Item::plain(Kind::Etc, change, path.display().to_string());
     let Some(actual) =
         hash::md5_file(path).with_context(|| format!("reading {}", path.display()))?
     else {
@@ -337,7 +330,7 @@ fn edited(package: &Package, backup: &Backup, rel: &Path) -> Result<Option<Item>
     if actual == backup.md5 {
         return Ok(None);
     }
-    let item = item(Change::Edited, "edited").with(Add::CopyEtc {
+    let item = item(Change::Edited).with(Add::CopyEtc {
         rels: vec![rel.to_path_buf()],
         storage: Storage::Clear,
         layer: None,

@@ -9,11 +9,13 @@ $ echo y | sudo mothership apply &>/dev/null
 $ cd /var/lib/mothership/fleet && sed -i 's/^apply = .*/apply = "automatic"/' mothership.toml &&
 > git add mothership.toml && echo y | sudo mothership commit "Apply on its own" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 1
-  Services
-    + mothership-apply.timer  install and start it  mothership.toml says apply = "automatic"
+Coming from the fleet
+  services   + mothership-apply.timer  mothership.toml says apply = "automatic"
 
-Apply [y/N]? y
+Apply? [y/N] y
+  ✓ services      turned automatic apply on
+
+✓ Applied 1 change
 $ grep mothership-apply /var/log/systemctl.log
 enable -- mothership-apply.timer
 restart -- mothership-apply.timer
@@ -31,7 +33,7 @@ poll has nothing new to apply, so it does not start `mothership-apply.service`.
 $ sudo mothership poll --trigger && tail -1 /var/log/systemctl.log
 start --no-block -- mothership-apply.service
 $ sudo mothership poll --apply | tail -1
-Nothing to apply.
+✓ Nothing to apply
 $ sudo mothership poll --trigger && grep -c "start --no-block -- mothership-apply.service" /var/log/systemctl.log
 1
 ```
@@ -72,7 +74,7 @@ $ echo y | sudo mothership apply >/dev/null && cd /var/lib/mothership/fleet &&
 > sed -i 's/daily/hourly/' types/workstation/etc/systemd/system/backup.timer &&
 > git add types && echo y | sudo mothership commit "Back up hourly" >/dev/null
 $ echo y | sudo mothership apply | tail -1
-Restarted backup.timer, where running
+✓ Applied 1 change
 ```
 
 Once the fleet says `manual`, apply removes the timer and both services.

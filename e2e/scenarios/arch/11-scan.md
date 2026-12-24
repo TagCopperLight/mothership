@@ -31,35 +31,28 @@ $ cd /var/lib/mothership/fleet &&
 
 Scan puts what I changed, which review sorts, apart from what the fleet changed, which apply
 brings. Each line says what happened: `+` for what the machine gained, `~` for an edit, `-` for
-what it lost. On the fleet's side, the sign and the verb say what apply does to the machine.
+what it lost. On the fleet's side, the sign says what apply does to the machine.
 
 ```console
 $ sudo mothership scan
-Changed on this machine · 7
-  Packages
-    + beta                 installed    An app the fleet never lists
-    - gamma                uninstalled
-  Files
-    + ~/.config/newapp     new          3 files
-    + ~/.config/tokens     new          secret  1 file
-    ~ /etc/fleet.conf      edited
-    - ~/.bash_profile      deleted
-  Account
-    + group audio          joined
+Changed on this machine
+  packages   + beta              An app the fleet never lists
+             - gamma
+  files      + ~/.config/newapp  3 files
+             + ~/.config/tokens  secret  1 file
+             ~ /etc/fleet.conf
+             - ~/.bash_profile
+  account    + group audio
 
-Coming from the fleet · 5
-  Packages
-    - alpha          uninstall  A library other packages need
-    + epsilon        install
-  Files
-    ~ ~/.bashrc      update
-    + /etc/new.conf  create
-  Account
-    + group video    join
+Coming from the fleet
+  packages   - alpha             A library other packages need
+             + epsilon
+  files      ~ ~/.bashrc
+             + /etc/new.conf
+  account    + group video
 
-7 to review     sudo mothership review
-5 to apply      sudo mothership apply
-\d+ ignored (re)
+→ sudo mothership review   7 to settle
+→ sudo mothership apply    5 to bring in
 ```
 
 Review asks only about my changes. I pass on `beta` and agree to the deletion, which takes the
@@ -67,25 +60,91 @@ file out of the fleet.
 
 ```console
 $ printf 'p\np\np\np\np\na\nq\ny\n' | sudo mothership review
-...
-[6/7] Files
-    - ~/.bash_profile  deleted
-      @@ -1 +0,0 @@
-      -[[ -f ~/.bashrc ]] && . ~/.bashrc
-  a  add         remove it from chezmoi
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
-[7/7] Account
-...
-  › q
-1 added, 5 passed
-1 not seen yet, for next time
-5 coming from the fleet, for sudo mothership apply
-Review on machine: 1 added:
-  D types/workstation/users/me/home/dot_bash_profile
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 7
+
+  packages   + beta  An app the fleet never lists
+
+  a add      add it to `packages` in system.toml
+  r revert   uninstall
+  i ignore   p pass     q quit
+› p
+
+2 of 7
+
+  packages   - gamma
+
+  a add      remove it from system.toml
+  r revert   install
+  i ignore   p pass     q quit
+› p
+
+3 of 7
+
+  files      + ~/.config/newapp  3 files
+
+             │ ── settings.ini
+             │ theme = dark
+             │ ── themes/dark
+             │ ── themes/light
+
+  a add      add it to chezmoi
+  s secret   add it to chezmoi, encrypted
+  i ignore   p pass     q quit
+› p
+
+4 of 7
+
+  files      + ~/.config/tokens  secret  1 file
+
+             │ ── api
+             │ abc123
+
+  s secret   add it to chezmoi, encrypted
+  a add      add it to chezmoi
+  i ignore   p pass     q quit
+› p
+
+5 of 7
+
+  files      ~ /etc/fleet.conf
+
+             1 │  managed = yes
+             2 │ +mine = yes
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› p
+
+6 of 7
+
+  files      - ~/.bash_profile
+
+             │ -[[ -f ~/.bashrc ]] && . ~/.bashrc
+
+  a add      remove it from chezmoi
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
+
+7 of 7
+
+  account    + group audio
+
+  a add      add it to `groups` in user.toml
+  r revert   leave
+  i ignore   p pass     q quit
+› q
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      - types/workstation/users/me/home/dot_bash_profile
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+→ sudo mothership review   6 to settle
+→ sudo mothership apply    5 to bring in
 $ git -C /var/lib/mothership/fleet show --name-status --format= HEAD
 D	types/workstation/users/me/home/dot_bash_profile
 ```
@@ -94,7 +153,7 @@ Scan still counts what I passed on. Review pushed its commit and the one before 
 
 ```console
 $ sudo mothership scan | tail -3
-6 to review     sudo mothership review
-5 to apply      sudo mothership apply
-\d+ ignored (re)
+
+→ sudo mothership review   6 to settle
+→ sudo mothership apply    5 to bring in
 ```

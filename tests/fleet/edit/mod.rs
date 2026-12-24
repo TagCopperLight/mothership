@@ -109,7 +109,7 @@ impl Checkout {
         let seen = Seen::default();
         let user = self.fleet.members[0].user().clone();
         let path = path.to_path_buf();
-        Preview::Home { path, user }.show(&seen, false);
+        Preview::Home { path, user }.show(&seen, crate::support::PLAIN);
         seen
     }
 
@@ -309,7 +309,7 @@ fn shown_files(dir: &Path, rels: &[PathBuf]) -> Seen {
         dir: dir.to_path_buf(),
         rels,
     }
-    .show(&seen, false);
+    .show(&seen, crate::support::PLAIN);
     seen
 }
 

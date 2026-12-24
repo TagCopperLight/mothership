@@ -2,6 +2,7 @@ use crate::{
     fleet::{
         Fleet,
         credentials::{self, Host},
+        stage::About,
     },
     secrets, trust,
     util::file,
@@ -13,7 +14,11 @@ use std::fs;
 pub fn run(host: &str) -> Result<()> {
     let host = Host::parse(host)?;
     let message = format!("Set the credential for {host}");
-    trust::commit::edit_fleet(&message, |fleet, prompt| set(fleet, host, prompt)).map(drop)
+    let outcome = trust::commit::edit_fleet(&message, |fleet, prompt| {
+        set(fleet, host, prompt).map(|()| About::default())
+    })?;
+    outcome.say();
+    Ok(())
 }
 
 fn set(fleet: &Fleet, host: Host, prompt: &mut Prompt) -> Result<()> {

@@ -15,7 +15,7 @@ mod settings;
 mod shared;
 pub mod tools;
 
-pub use print::{Columns, heading, line, print_groups, print_section};
+pub use print::{Area, block, label, print_refused, print_trust, row};
 
 use crate::{
     fleet::{
@@ -31,11 +31,11 @@ use crate::{
     sync::revert,
     trust::verify::Refused,
     util::file,
+    util::output::{self, Next},
     util::parallel::join,
-    util::style::{Paint, Style},
 };
 use anyhow::{Context, Result};
-use print::{owner, summary};
+use print::owner;
 use secret::finish_all;
 use std::{collections::HashSet, fs, path::Path, thread};
 
@@ -50,7 +50,6 @@ pub fn ignored(fleet: &Fleet, item: &Item) -> bool {
 pub struct Report {
     pub fleet: Fleet,
     pub shown: Vec<Item>,
-    pub ignored: usize,
 }
 
 pub fn collect(dir: &Path) -> Result<Report> {
@@ -61,16 +60,11 @@ pub fn collect(dir: &Path) -> Result<Report> {
     })?;
     let record = Record::load()?;
     let items = checks(&fleet, &db, &record, Checks::All)?;
-    let (ignored, shown_items): (Vec<Item>, Vec<Item>) =
-        items.into_iter().partition(|item| ignored(&fleet, item));
-    let mut shown = finish_all(&fleet, shown_items)?;
+    let items = items.into_iter().filter(|item| !ignored(&fleet, item));
+    let mut shown = finish_all(&fleet, items.collect())?;
     home::offer_sharing(&fleet, &mut shown)?;
     sort(&fleet, &mut shown);
-    Ok(Report {
-        fleet,
-        shown,
-        ignored: ignored.len(),
-    })
+    Ok(Report { fleet, shown })
 }
 
 pub fn sort(fleet: &Fleet, items: &mut [Item]) {
@@ -258,38 +252,51 @@ pub fn run(refused: Option<Refused>, output: Output) -> Result<()> {
         let commit = exported()?.context("this machine has no fleet yet")?;
         return json::State::of(&report, &commit)?.print(refused.as_ref());
     }
-    report.shown.extend(refused.map(commits::refused));
+    report.shown.extend(refused.as_ref().map(commits::refused));
     let fleet = &report.fleet;
-    let style = Style::stdout();
-    for section in Section::ALL {
-        let items: Vec<&Item> = report
+    let of = |section| {
+        report
             .shown
             .iter()
-            .filter(|item| item.section == section)
-            .collect();
-        print_section(fleet, section, &items, style);
+            .filter(move |item| item.section == section)
+    };
+    let blocks = Section::ALL.map(|section| block(fleet, section, of(section)));
+    output::show(&blocks);
+    if report.shown.is_empty() {
+        output::done(format!("Nothing differs from the {} type", fleet.type_name));
+    } else {
+        println!();
     }
-    summary(&report, style);
-    print_unsaved(fleet, Unsaved::Everything, style)?;
-    let ignored = format!("{} ignored", report.ignored);
-    println!("{}", style.paint(ignored, &[Paint::Dim]));
-    Ok(())
+    let to_review = report
+        .shown
+        .iter()
+        .filter(|item| item.reviewed() && item.kind != Kind::Commit)
+        .count();
+    let steps = [
+        refused.as_ref().map(|_| commits::settle()),
+        Next::review(to_review),
+        Next::apply(of(Section::Fleet).count()),
+    ];
+    output::next(
+        steps
+            .into_iter()
+            .flatten()
+            .chain(unsaved(fleet, Unsaved::Everything)?),
+    );
+    match report.shown.iter().any(|item| item.kind == Kind::Key) {
+        true => print_trust(fleet),
+        false => Ok(()),
+    }
 }
 
-pub fn print_unsaved(fleet: &Fleet, which: Unsaved, style: Style) -> Result<()> {
+pub fn unsaved(fleet: &Fleet, which: Unsaved) -> Result<Option<Next>> {
     let unsaved = checkout::unsaved(fleet.admin(), which)?;
-    if !unsaved.is_empty() {
-        let git = format!("git -C {} status", checkout::DIR);
-        println!(
-            "{}  {}",
-            style.paint(
-                format!("The fleet has {}", unsaved.join(" and ")),
-                &[Paint::Yellow]
-            ),
-            style.paint(git, &[Paint::Cyan])
-        );
-    }
-    Ok(())
+    Ok((!unsaved.is_empty()).then(|| {
+        Next::new(
+            format!("git -C {} status", checkout::DIR),
+            unsaved.join(", "),
+        )
+    }))
 }
 
 #[cfg(test)]

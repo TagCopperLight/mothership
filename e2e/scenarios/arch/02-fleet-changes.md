@@ -36,24 +36,27 @@ and removed by hand wait for review.
 
 ```console
 $ echo y | sudo mothership apply
-Coming from the fleet · 6
-  Packages
-    - alpha            uninstall                           A library other packages need
-    + epsilon          install
-    + zeta             install
-  Files
-    + /etc/new.conf    create
-  Account
-    ~ shell /bin/bash  make /usr/bin/bash the login shell
-    + group video      join
+Coming from the fleet
+  packages   - alpha            A library other packages need
+             + epsilon
+             + zeta
+  files      + /etc/new.conf
+  account    ~ shell /bin/bash  make /usr/bin/bash the login shell
+             + group video
 
-Left alone, since they were edited on this machine:
-  Files
-    ~ /etc/fleet.conf  edited
-
-3 changed on this machine, for sudo mothership review
-Apply [y/N]? y
+Apply? [y/N] y
 ...
+  ✓ packages      installed epsilon and zeta
+...
+  ✓ packages      kept what others need
+                  alpha stays installed, as epsilon needs it
+  ✓ files         changed /etc/new.conf
+  ✓ services      restarted reader.service, where running
+...
+  ✓ account       set the login shell to /usr/bin/bash and joined video
+
+✓ Applied 6 changes
+→ sudo mothership review   3 to settle
 ```
 
 Apply restarted the service reading `/etc/new.conf`, if it was running.
@@ -93,12 +96,8 @@ A second apply keeps leaving my changes alone.
 
 ```console
 $ echo y | sudo mothership apply
-Left alone, since they were edited on this machine:
-  Files
-    ~ /etc/fleet.conf  edited
-
-3 changed on this machine, for sudo mothership review
-Nothing to apply.
+✓ Nothing to apply
+→ sudo mothership review   3 to settle
 ```
 
 The fleet makes `visudo` check `/etc/sudoers.d/wheel`, then breaks the file. Apply refuses to
@@ -110,17 +109,14 @@ $ cd /var/lib/mothership/fleet &&
 > echo '%wheel ALL=(ALL:ALL) NOPASSWD ALL' > types/workstation/etc/sudoers.d/wheel &&
 > echo y | sudo mothership commit "Break sudo" >/dev/null
 $ echo y | sudo mothership apply
-Coming from the fleet · 1
-  Files
-    ~ /etc/sudoers.d/wheel  update
+Coming from the fleet
+  files      ~ /etc/sudoers.d/wheel
 
-Left alone, since they were edited on this machine:
-  Files
-    ~ /etc/fleet.conf  edited
-
-3 changed on this machine, for sudo mothership review
-Apply [y/N]? y
-Error: changing /etc/sudoers.d/wheel: the fleet's version fails its check: visudo -cf /etc/sudoers.d/\.tmp\w+\.wheel failed: .*syntax error.* (re)
+Apply? [y/N] y
+  ✗ files           writing /etc/sudoers.d/wheel
+✗ /etc/sudoers\.d/wheel stays as it was: the fleet's version fails its check: visudo -cf /etc/sudoers\.d/\.tmp\w+\.wheel failed: /etc/sudoers\.d/\.tmp\w+\.wheel:1:31: syntax error (re)
+  %wheel ALL=(ALL:ALL) NOPASSWD ALL
+                                ^~~
 [exit 1]
 $ sudo cat /etc/sudoers.d/wheel
 %wheel ALL=(ALL:ALL) NOPASSWD: ALL

@@ -30,12 +30,14 @@ fn a_token_is_added_encrypted_and_a_guess_keeps_both_choices() {
 
 #[test]
 fn the_sign_shows_what_the_machine_gained_or_what_apply_brings_it() {
-    let installed = Item::new(Kind::Package, Change::Added, "htop", "installed")
+    let installed = Item::plain(Kind::Package, Change::Added, "htop")
         .reverting(revert::Machine::Uninstall("htop".into()));
-    assert_eq!(installed.sign().0, "+");
+    assert_eq!(installed.mark(), Mark::Gained);
+    assert_eq!(installed.beyond_sign(), None);
     assert_eq!(installed.verb(), "installed");
     let dropped = in_section(installed, Section::Fleet);
-    assert_eq!(dropped.sign().0, "-");
+    assert_eq!(dropped.mark(), Mark::Lost);
+    assert_eq!(dropped.beyond_sign(), None);
     assert_eq!(dropped.verb(), "uninstall");
 }
 
@@ -52,7 +54,7 @@ fn the_fleet_writing_a_file_says_whether_it_creates_changes_or_deletes_it() {
     assert_eq!(file(Change::Removed).verb(), "create");
     assert_eq!(file(Change::Edited).verb(), "update");
     assert_eq!(file(Change::Added).verb(), "delete");
-    assert_eq!(file(Change::Added).sign().0, "-");
+    assert_eq!(file(Change::Added).mark(), Mark::Lost);
 }
 
 #[test]
@@ -102,4 +104,16 @@ fn a_whole_folder_without_its_own_revert_ignores_as_a_folder_and_reverts_each_fi
         .collect();
     assert_eq!(folder.ignore_lines(), ["etc /etc/app"]);
     assert_eq!(subjects, ["/etc/app/a", "/etc/app/b"]);
+}
+
+#[test]
+fn a_row_says_only_what_its_sign_cannot() {
+    let shell = Item::new(Kind::Account, Change::Edited, "shell /bin/sh", "changed")
+        .reverting(revert::User::Shell("/usr/bin/fish".into()));
+    assert_eq!(shell.beyond_sign().as_deref(), Some("changed"));
+    let shell = in_section(shell, Section::Fleet);
+    assert_eq!(
+        shell.beyond_sign().as_deref(),
+        Some("make /usr/bin/fish the login shell")
+    );
 }

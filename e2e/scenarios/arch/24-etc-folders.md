@@ -19,14 +19,12 @@ $ echo "KEY-SECRET" | sudo install -m 600 /dev/stdin /etc/vpn/client.key
 $ echo "theme = dark" | sudo install -m 644 /dev/stdin /etc/app/settings.conf
 $ echo "read me" | sudo install -m 644 /dev/stdin /etc/app/README
 $ sudo mothership scan
-Changed on this machine · 3
-  Files
-    + /etc/app  new  2 files
-    + /etc/vpn  new  secret  1 of 3 files
-    + /etc/vpn  new  2 of 3 files
+Changed on this machine
+  files      + /etc/app  2 files
+             + /etc/vpn  secret  1 of 3 files
+             + /etc/vpn  2 of 3 files
 
-3 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   3 to settle
 ```
 
 Scan guesses the key is a secret, so the VPN folder shows as two items: the key, and the rest. I
@@ -34,63 +32,85 @@ open the app's folder to answer file by file, add the key encrypted, and ignore 
 
 ```console
 $ printf 'o\np\na\ns\ny\ni\ny\n' | sudo mothership review
-[1/3] Files
-    + /etc/app  new  2 files
-      ── README
-      read me
-      ── settings.conf
-      theme = dark
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      delete
-  o  open        ask about each of its 2 files
-  i ignore · p pass · q quit
-  › o
-[1/4] Files
-    + /etc/app/README  new
-      read me
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      delete
-  i ignore · p pass · q quit
-  › p
-[2/4] Files
-    + /etc/app/settings.conf  new
-      theme = dark
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      delete
-  i ignore · p pass · q quit
-  › a
-[3/4] Files
-    + /etc/vpn  new  secret  1 of 3 files
-      ── client.key
-      KEY-SECRET
-  s  secret      copy it into the type's etc/, encrypted
-  a  add         copy it into the type's etc/
-  r  revert      delete
-  i ignore · p pass · q quit
-  › s
-  That adds 1 file. Go on [y/N]? y
-[4/4] Files
-    + /etc/vpn  new  2 of 3 files
-      ── client.conf
-      remote vpn.example.com
-      ── up.sh
-      ip link set tun0 up
-  a  add         copy it into the type's etc/
-  s  secret      copy it into the type's etc/, encrypted
-  r  revert      delete
-  o  open        ask about each of its 2 files
-  i ignore · p pass · q quit
-  › i
-2 added, 1 ignored, 1 passed
-Review on machine: 2 added, 1 ignored:
-  A types/workstation/etc/app/settings.conf
-  A types/workstation/etc/vpn/client.key.age
-  M types/workstation/ignore.txt
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 2 added, 1 ignored (re)
+1 of 3
+
+  files      + /etc/app  2 files
+
+             │ ── README
+             │ read me
+             │ ── settings.conf
+             │ theme = dark
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   delete
+  o open     ask about each of its 2 files
+  i ignore   p pass     q quit
+› o
+
+1 of 4
+
+  files      + /etc/app/README
+
+             │ read me
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   delete
+  i ignore   p pass     q quit
+› p
+
+2 of 4
+
+  files      + /etc/app/settings.conf
+
+             │ theme = dark
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   delete
+  i ignore   p pass     q quit
+› a
+
+3 of 4
+
+  files      + /etc/vpn  secret  1 of 3 files
+
+             │ ── client.key
+             │ KEY-SECRET
+
+  s secret   copy it into the type's etc/, encrypted
+  a add      copy it into the type's etc/
+  r revert   delete
+  i ignore   p pass     q quit
+› s
+That adds 1 file. Go on? [y/N] y
+
+4 of 4
+
+  files      + /etc/vpn  2 of 3 files
+
+             │ ── client.conf
+             │ remote vpn.example.com
+             │ ── up.sh
+             │ ip link set tun0 up
+
+  a add      copy it into the type's etc/
+  s secret   copy it into the type's etc/, encrypted
+  r revert   delete
+  o open     ask about each of its 2 files
+  i ignore   p pass     q quit
+› i
+
+To the fleet
+  commit     Review on machine: 2 added, 1 ignored
+  files      + types/workstation/etc/app/settings.conf
+             + types/workstation/etc/vpn/client.key.age
+             ~ types/workstation/ignore.txt
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+→ sudo mothership review   1 to settle
 ```
 
 The fleet holds the key encrypted, and ignores the VPN's other files one by one, so the app's
@@ -108,10 +128,8 @@ $ tail -2 /var/lib/mothership/fleet/types/workstation/ignore.txt
 etc /etc/vpn/client.conf
 etc /etc/vpn/up.sh
 $ sudo mothership scan
-Changed on this machine · 1
-  Files
-    + /etc/app/README  new
+Changed on this machine
+  files      + /etc/app/README
 
-1 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   1 to settle
 ```

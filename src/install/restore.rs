@@ -1,6 +1,6 @@
 use crate::{
     fleet::Fleet,
-    util::{cmd, file, style},
+    util::{cmd, file, progress},
 };
 use anyhow::{Context, Result, bail};
 use std::{fs, path::Path};
@@ -55,7 +55,7 @@ pub fn run() -> Result<()> {
              install bunker or run `sudo mothership install --skip-restore`"
         );
     };
-    style::step("Restoring data with bunker");
+    progress::now("restoring data with bunker");
     cmd::root(
         bunker.to_str().expect("static path is utf-8"),
         &["restore", "--all"],

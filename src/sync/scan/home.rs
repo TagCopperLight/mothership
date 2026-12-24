@@ -68,9 +68,9 @@ pub fn scan(member: &Member, managed: &[PathBuf]) -> Result<Vec<Item>> {
         .unknown
         .iter()
         .map(|path| match downloaded.contains(path) {
-            true => Item::new(Kind::Tool, Change::Added, user.tilde(path), "installed")
+            true => Item::plain(Kind::Tool, Change::Added, user.tilde(path))
                 .because("nothing in the fleet downloads it: write an installer for it"),
-            false => Item::new(Kind::Home, Change::Added, user.tilde(path), "new")
+            false => Item::plain(Kind::Home, Change::Added, user.tilde(path))
                 .with(Add::Track {
                     path: path.clone(),
                     storage: Storage::Clear,
@@ -83,13 +83,7 @@ pub fn scan(member: &Member, managed: &[PathBuf]) -> Result<Vec<Item>> {
         })
         .collect();
     items.extend(walk.unreadable.into_iter().map(|place| {
-        Item::new(
-            Kind::Home,
-            Change::Unreadable,
-            user.tilde(&place.path),
-            "unreadable",
-        )
-        .noting(place.why)
+        Item::plain(Kind::Home, Change::Unreadable, user.tilde(&place.path)).noting(place.why)
     }));
     Ok(items)
 }

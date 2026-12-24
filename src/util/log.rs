@@ -1,3 +1,7 @@
+use super::{
+    output,
+    style::{self, Style},
+};
 use std::{io, os::unix::net::UnixDatagram, path::Path, sync::OnceLock};
 
 const SOCKET: &str = "/run/systemd/journal/socket";
@@ -41,8 +45,17 @@ impl Level {
     }
 }
 
-pub fn error(text: &str) {
-    write(Level::Error, None, text);
+pub fn error(error: &anyhow::Error) {
+    if to_journal() {
+        return journal_or_warn(
+            Level::Error,
+            None,
+            &style::clean_lines(&format!("{error:#}")),
+        );
+    }
+    let style = Style::stderr();
+    let width = style.terminal.then(style::width);
+    eprintln!("{}", output::error(error, style, width));
 }
 
 pub fn warn(text: &str) {
@@ -51,10 +64,6 @@ pub fn warn(text: &str) {
 
 pub fn info(text: &str) {
     write(Level::Info, None, text);
-}
-
-pub fn topic(level: Level, key: &str, text: &str) {
-    from(Source::Mothership, level, key, text);
 }
 
 pub fn from(source: Source, level: Level, key: &str, text: &str) {
@@ -76,8 +85,7 @@ fn write(level: Level, topic: Option<Topic>, text: &str) {
     if !under_systemd {
         let shown = shown(topic, text);
         match level {
-            Level::Error => eprintln!("Error: {shown}"),
-            Level::Warn => println!("{shown}"),
+            Level::Error | Level::Warn => println!("{shown}"),
             Level::Info => println!("{}", shown.lines().next().unwrap_or(&shown)),
         }
     }
@@ -105,7 +113,7 @@ fn send(entry: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn to_journal() -> bool {
+pub fn to_journal() -> bool {
     static TO_JOURNAL: OnceLock<bool> = OnceLock::new();
     *TO_JOURNAL.get_or_init(|| {
         let Some(stream) = std::env::var_os("JOURNAL_STREAM") else {

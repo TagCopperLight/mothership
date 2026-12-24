@@ -89,7 +89,11 @@ impl Distro {
         Db::load_meta()?.require_installed(names)
     }
 
-    pub fn uninstall(self, listed: &BTreeSet<String>, names: &[&str]) -> Result<()> {
+    pub fn uninstall(
+        self,
+        listed: &BTreeSet<String>,
+        names: &[&str],
+    ) -> Result<Vec<(String, String)>> {
         let db = Db::load_meta()?;
         let keep: Vec<&str> = db
             .packages
@@ -106,6 +110,7 @@ impl Distro {
             .copied()
             .filter(|name| !removed.contains(*name))
             .collect();
+        let mut stay = Vec::new();
         if !remaining.is_empty() {
             let users = db.users();
             for name in remaining {
@@ -119,10 +124,10 @@ impl Distro {
                             .collect()
                     })
                     .unwrap_or_default();
-                println!("{}", stays(name, &needed_by));
+                stay.push((name.to_owned(), stays(name, &needed_by)));
             }
         }
-        Ok(())
+        Ok(stay)
     }
 }
 

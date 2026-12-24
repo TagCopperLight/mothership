@@ -86,6 +86,10 @@ impl Applied {
     }
 
     pub fn line(&self) -> Option<String> {
+        self.words().map(|words| style::capitalize(&words))
+    }
+
+    fn words(&self) -> Option<String> {
         let update = self
             .updated
             .iter()
@@ -111,7 +115,7 @@ impl Applied {
                 }
             })
             .collect();
-        (!parts.is_empty()).then(|| style::capitalize(&style::list(&parts)))
+        (!parts.is_empty()).then(|| style::list(&parts))
     }
 
     pub fn message(&self) -> Option<String> {
@@ -128,6 +132,14 @@ impl Applied {
             log::journal(Level::Info, TOPIC, &message);
         }
     }
+}
+
+pub fn said(done: impl IntoIterator<Item = Done>) -> String {
+    let mut applied = Applied::default();
+    for done in done {
+        applied.push(None, done);
+    }
+    applied.words().unwrap_or_default()
 }
 
 #[cfg(test)]

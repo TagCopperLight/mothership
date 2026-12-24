@@ -14,12 +14,10 @@ $ cd /var/lib/mothership/fleet && mkdir -p types/workstation/users/dev/home shar
 > printf 'home ~/.cargo\nhome ~/.bash{rc,_profile,_logout}\n' > types/workstation/users/dev/ignore.txt &&
 > echo y | sudo mothership commit "Add dev" >/dev/null
 $ sudo mothership scan
-Coming from the fleet · 1
-  Users
-    + dev  create it
+Coming from the fleet
+  users      + dev
 
-1 to apply      sudo mothership apply
-\d+ ignored (re)
+→ sudo mothership apply   1 to bring in
 ```
 
 Apply creates `dev`, then goes round again for what the new account brings: dev's chezmoi
@@ -28,25 +26,29 @@ doesn't list dev's SSH key yet.
 
 ```console
 $ printf 'y\ny\ny\n' | sudo mothership apply
-Coming from the fleet · 1
-  Users
-    + dev  create it
+Coming from the fleet
+  users      + dev
 
-Apply [y/N]? y
-Coming from the fleet · 3
-  Tools · dev
-    + greeter  run its installer   ~/.greeter is missing
-  Files · dev
-    + chezmoi  write its config    its config isn't the one mothership writes
-  Account · dev
-    + linger   turn it on          user services run without a login
+Apply? [y/N] y
+  ✓ users         created dev
 
-Apply [y/N]? y
-Coming from the fleet · 1
-  Files · dev
-    + ~/.gitconfig  create
+Coming from the fleet
+  tools · dev     + greeter  ~/.greeter is missing
+  files · dev     + chezmoi  its config isn't the one mothership writes
+  account · dev   + linger   user services run without a login
 
-Apply [y/N]? y
+Apply? [y/N] y
+  ✓ files · dev   changed the chezmoi config
+  ✓ account · dev  turned lingering on
+  ✓ tools · dev   installed greeter
+
+Coming from the fleet
+  files · dev   + ~/.gitconfig
+
+Apply? [y/N] y
+  ✓ files · dev   changed /home/dev/.gitconfig
+
+✓ Applied 5 changes
 $ ls /var/lib/systemd/linger
 dev
 $ sudo stat -c '%U %a %n' /home/dev/.greeter/hi /home/dev/.gitconfig /home/dev/.config/mothership/key.txt /home/dev/.ssh/id_ed25519
@@ -57,13 +59,12 @@ dev 600 /home/dev/.ssh/id_ed25519
 $ sudo grep sourceDir /home/dev/.config/chezmoi/chezmoi.toml
 sourceDir = "/var/lib/mothership/current/types/workstation/users/dev/home"
 $ sudo mothership scan | sed -n 2,3p
-  Keys
-    \+ machine +not trusted +run `sudo mothership trust machine workstation .* 'dev=ssh-ed25519 [A-Za-z0-9+/]+' .*` on a machine that signs for the fleet (re)
-$ yes | sudo mothership trust machine workstation dev="$(sudo cat /home/dev/.ssh/id_ed25519.pub)" > ~/out; head -1 ~/out
-workstation/dev on machine has an SSH key in the fleet now.
+  keys       + machine  not trusted
+
+$ yes | sudo mothership trust machine workstation dev="$(sudo cat /home/dev/.ssh/id_ed25519.pub)" > ~/out; grep ' ssh ' ~/out
+  ssh        dev
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```
 
 `dev` can't write the fleet, which I own. Review adds dev's new config to dev's own folder: the
@@ -72,20 +73,25 @@ files it writes into the fleet are mine, and dev's chezmoi state stays dev's.
 ```console
 $ sudo -u dev bash -c 'mkdir -p ~/.config/devapp && echo "theme = light" > ~/.config/devapp/conf'
 $ printf 'a\ny\ny\n' | sudo mothership review
-[1/1] Files · dev
-    + ~/.config/devapp  new  1 file
-      ── conf
-      theme = light
-  a  add         add it to chezmoi
-  s  secret      add it to chezmoi, encrypted
-  i ignore · p pass · q quit
-  › a
-  That adds 1 file. Go on [y/N]? y
-1 added
-Review on machine: 1 added:
-  A types/workstation/users/dev/home/dot_config/devapp/conf
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+1 of 1
+
+  files · dev   + ~/.config/devapp  1 file
+
+             │ ── conf
+             │ theme = light
+
+  a add      add it to chezmoi
+  s secret   add it to chezmoi, encrypted
+  i ignore   p pass     q quit
+› a
+  That adds 1 file. Go on? [y/N] y
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      + types/workstation/users/dev/home/dot_config/devapp/conf
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && find types -name conf
 types/workstation/users/dev/home/dot_config/devapp/conf
 $ find /var/lib/mothership/fleet -not -user me | wc -l
@@ -94,7 +100,6 @@ $ sudo stat -c %U /home/dev/.config/chezmoi/chezmoistate.boltdb
 dev
 $ sudo mothership scan
 ✓ Nothing differs from the workstation type
-\d+ ignored (re)
 ```
 
 When dev changes the shared `.gitconfig`, review says it reaches me too, then writes the change
@@ -103,34 +108,40 @@ into `shared/`, and the link stays. Apply then brings it to me.
 ```console
 $ sudo -u dev bash -c 'echo "[user]" >> ~/.gitconfig'
 $ printf 'a\ny\ny\n' | sudo mothership review
-[1/1] Files · dev
-    ~ ~/.gitconfig  edited
-      @@ -1,3 +1,4 @@
-       [user]
-           name = Me
-           email = me@example.com
-      +[user]
-  a  add         copy this machine's version into chezmoi
-  s  secret      copy this machine's version into chezmoi, encrypted
-  r  revert      write the fleet's version
-  i ignore · p pass · q quit
-  › a
+1 of 1
+
+  files · dev   ~ ~/.gitconfig
+
+             1 │  [user]
+             2 │      name = Me
+             3 │      email = me@example.com
+             4 │ +[user]
+
+  a add      copy this machine's version into chezmoi
+  s secret   copy this machine's version into chezmoi, encrypted
+  r revert   write the fleet's version
+  i ignore   p pass     q quit
+› a
   shared/dot_gitconfig is shared: dev's version reaches workstation/me too.
-  Go on [y/N]? y
-1 added
-Review on machine: 1 added:
-  M shared/dot_gitconfig
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added (re)
+  Go on? [y/N] y
+
+To the fleet
+  commit     Review on machine: 1 added
+  files      ~ shared/dot_gitconfig
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && git show --name-only --format= HEAD && test -L types/workstation/users/dev/home/dot_gitconfig && tail -1 shared/dot_gitconfig
 shared/dot_gitconfig
 [user]
 $ echo y | sudo mothership apply
-Coming from the fleet · 1
-  Files · me
-    ~ ~/.gitconfig  update
+Coming from the fleet
+  files · me   ~ ~/.gitconfig
 
-Apply [y/N]? y
+Apply? [y/N] y
+  ✓ files · me    changed /home/me/.gitconfig
+
+✓ Applied 1 change
 $ tail -1 ~/.gitconfig
 [user]
 ```
@@ -145,12 +156,13 @@ $ cd /var/lib/mothership/fleet && mkdir -p types/server/etc types/server/users/d
 > touch types/server/system.toml types/server/users/dev/user.toml &&
 > echo y | sudo mothership commit "Add a server type" >/dev/null
 $ yes | sudo mothership trust minipc server dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)"
-minipc opens the 0 secrets of server/dev now.
-Trust minipc as server:
-  A machines/minipc.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust minipc as server (re)
-On minipc, type this code: [0-9a-f]{12} (re)
+To the fleet
+  commit     Trust minipc as server
+  files      + machines/minipc.toml
+
+Commit and push? [y/N] y
+✓ Pushed
+→ On minipc, type the code [0-9a-f]{12} (re)
 $ sed 's/age1[a-z0-9]*/<key>/' /var/lib/mothership/fleet/machines/minipc.toml
 type = "server"
 
@@ -164,12 +176,13 @@ retiring `devbox` leaves the secret open to my key through my own home.
 
 ```console
 $ yes | sudo mothership trust machine workstation me="$(grep -o 'age1.*' ~/.config/mothership/key.txt)"
-machine opens the 0 secrets of workstation/me now.
-Trust machine as workstation:
-  M machines/machine.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust machine as workstation (re)
-On machine, type this code: [0-9a-f]{12} (re)
+To the fleet
+  commit     Trust machine as workstation
+  files      ~ machines/machine.toml
+
+Commit and push? [y/N] y
+✓ Pushed
+→ On machine, type the code [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && mkdir -p shared/.secrets types/workstation/users/{me,dev}/home/.secrets &&
 > echo "SHARED-TOKEN" | chezmoi encrypt > shared/.secrets/token.age &&
 > for user in me dev; do ln -s ../../../../../../shared/.secrets/token.age types/workstation/users/$user/home/.secrets/token.age; done &&
@@ -177,41 +190,46 @@ $ cd /var/lib/mothership/fleet && mkdir -p shared/.secrets types/workstation/use
 > ln -s ../../../../../shared/private_dot_token.tmpl types/workstation/users/dev/home/private_dot_token.tmpl &&
 > echo y | sudo mothership commit "Share a token" >/dev/null
 $ yes | sudo mothership trust machine workstation dev="$(sudo grep -o 'age1.*' /home/dev/.config/mothership/key.txt)" 
-Re-encrypting:
-  .secrets/token.age  workstation/dev, workstation/me
-machine opens the 1 secrets of workstation/dev now.
-Trust machine as workstation:
-  M machines/machine.toml
-  M shared/.secrets/token.age
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust machine as workstation (re)
-On machine, type this code: [0-9a-f]{12} (re)
-$ echo n | sudo mothership trust devbox workstation dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)"
-Re-encrypting:
-  .secrets/token.age  workstation/dev, workstation/me
-devbox opens the 1 secrets of workstation/dev now.
-Trust devbox as workstation:
-  A machines/devbox.toml
-  M shared/.secrets/token.age
-Commit and push [y/N]? n
-Nothing changed.
-$ yes | sudo mothership trust devbox workstation dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)" | tail -3
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Trust devbox as workstation (re)
-On devbox, type this code: [0-9a-f]{12} (re)
-$ yes | sudo mothership retire devbox
-devbox can still open these secrets of workstation/dev, so change them:
-  .secrets/token.age
-Retire devbox:
-  D machines/devbox.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Retire devbox (re)
-$ echo y | sudo mothership apply
-Coming from the fleet · 1
-  Files · dev
-    + ~/.token  create
+To the fleet
+  commit     Trust machine as workstation
+  opens      1 secret of dev
+  files      ~ machines/machine.toml
+             ~ shared/.secrets/token.age
 
-Apply [y/N]? y
+Commit and push? [y/N] y
+✓ Pushed
+→ On machine, type the code [0-9a-f]{12} (re)
+$ echo n | sudo mothership trust devbox workstation dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)"
+To the fleet
+  commit     Trust devbox as workstation
+  opens      1 secret of dev
+  files      + machines/devbox.toml
+             ~ shared/.secrets/token.age
+
+Commit and push? [y/N] n
+Nothing changed
+$ yes | sudo mothership trust devbox workstation dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)" | tail -3
+Commit and push? [y/N] y
+✓ Pushed
+→ On devbox, type the code [0-9a-f]{12} (re)
+$ yes | sudo mothership retire devbox
+To the fleet
+  commit            Retire devbox
+  files             - machines/devbox.toml
+
+Change these secrets, since the machine can still open them
+  workstation/dev   .secrets/token.age
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+$ echo y | sudo mothership apply
+Coming from the fleet
+  files · dev   + ~/.token
+
+Apply? [y/N] y
+  ✓ files · dev   changed /home/dev/.token
+
+✓ Applied 1 change
 $ sudo cat /home/dev/.token
 SHARED-TOKEN
 $ test -e ~/.token || test -e ~/.secrets || test -e /home/dev/.secrets || echo "nothing else"
@@ -227,10 +245,8 @@ $ cd /var/lib/mothership/fleet && mkdir -p types/server/users/dev/home/.secrets 
 > ln -s ../../../../../../shared/.secrets/token.age types/server/users/dev/home/.secrets/token.age &&
 > echo y | sudo mothership commit "Link the token from the server" >/dev/null
 $ echo n | sudo mothership trust devbox workstation dev="$(grep -o 'age1.*' ~/.config/mothership/key.txt)" 2>&1
-Re-encrypting:
-  .secrets/token.age  server/dev, workstation/dev, workstation/me
-server/dev links shared/.secrets/token.age, which was never encrypted for it. Let server/dev open it [y/N]? n
-Error: shared/.secrets/token.age stays closed to server/dev: remove its link from server/dev first
+server/dev links shared/.secrets/token.age, which was never encrypted for it. Let server/dev open it? [y/N] n
+✗ shared/.secrets/token.age stays closed to server/dev: remove its link from server/dev first
 [exit 1]
 ```
 
@@ -241,42 +257,47 @@ the next scan treats like any other user. Ignoring one writes a `user` line in t
 ```console
 $ sudo useradd -m -s /bin/bash guest && sudo useradd -m -s /bin/bash visitor
 $ sudo mothership scan
-Changed on this machine · 2
-  Users
-    + guest    not in the fleet
-    + visitor  not in the fleet
+Changed on this machine
+  users      + guest
+             + visitor
 
-2 to review     sudo mothership review
-\d+ ignored (re)
+→ sudo mothership review   2 to settle
 $ printf 'a\ny\ni\ny\n' | sudo mothership review
-[1/2] Users
-    + guest  not in the fleet
-  a  add         list the user in the type, with an empty home
-  i ignore · p pass · q quit
-  › a
-  mothership then manages guest's account, services and files here. Go on [y/N]? y
-[2/2] Users
-    + visitor  not in the fleet
-  a  add         list the user in the type, with an empty home
-  i ignore · p pass · q quit
-  › i
-1 added, 1 ignored
-Review on machine: 1 added, 1 ignored:
-  M types/workstation/ignore.txt
-  A types/workstation/users/guest/home/.keep
-  A types/workstation/users/guest/user.toml
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 added, 1 ignored (re)
+1 of 2
+
+  users      + guest
+
+  a add      list the user in the type, with an empty home
+  i ignore   p pass     q quit
+› a
+  mothership then manages guest's account, services and files here. Go on? [y/N] y
+
+2 of 2
+
+  users      + visitor
+
+  a add      list the user in the type, with an empty home
+  i ignore   p pass     q quit
+› i
+
+To the fleet
+  commit     Review on machine: 1 added, 1 ignored
+  files      ~ types/workstation/ignore.txt
+             + types/workstation/users/guest/home/.keep
+             + types/workstation/users/guest/user.toml
+
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
 $ cd /var/lib/mothership/fleet && git show --name-only --format= HEAD && tail -1 types/workstation/ignore.txt
 types/workstation/ignore.txt
 types/workstation/users/guest/home/.keep
 types/workstation/users/guest/user.toml
 user visitor
 $ sudo mothership scan | head -4
-Coming from the fleet · 1
-  Files · guest
-    + chezmoi  write its config  its config isn't the one mothership writes
+Coming from the fleet
+  files · guest   + chezmoi  its config isn't the one mothership writes
 
+→ sudo mothership apply   1 to bring in
 ```
 
 A file in `shared/` that no home links needs attention: it reaches nobody. Ignoring it writes a
@@ -285,14 +306,14 @@ A file in `shared/` that no home links needs attention: it reaches nobody. Ignor
 ```console
 $ cd /var/lib/mothership/fleet && touch shared/dot_unused && echo y | sudo mothership commit "Leave a file unlinked" >/dev/null
 $ sudo mothership scan | head -4
-Needs attention · 1
-  Shared files
-    + dot_unused  linked by nothing  link it from a home or a root secret, or delete it
+Needs attention
+  shared files    + dot_unused  linked by nothing  link it from a home or a root secret, or delete it
 
+Coming from the fleet
 $ printf 'i\ny\n' | sudo mothership review | tail -3
-  M types/workstation/ignore.txt
-Commit and push [y/N]? y
-Committed [0-9a-f]{12} Review on machine: 1 ignored (re)
+Commit and push? [y/N] y
+✓ Pushed [0-9a-f]{12} (re)
+→ sudo mothership apply   1 to bring in
 $ tail -1 /var/lib/mothership/fleet/types/workstation/ignore.txt
 shared dot_unused
 ```
